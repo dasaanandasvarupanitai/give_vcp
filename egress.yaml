@@ -1,0 +1,15 @@
+# Egress service config — talks to LiveKit via redis.
+# api_key/secret must match LIVEKIT_API_KEY / LIVEKIT_API_SECRET.
+# Runs with network_mode: host (see docker-compose.yml): the LiveKit server
+# advertises NODE_IP=127.0.0.1 (WSL mirrored-loopback requirement for host
+# browsers), so the egress Chrome must also dial 127.0.0.1 from the HOST
+# namespace — inside its own container 127.0.0.1 would be itself.
+log_level: info
+api_key: devkey
+api_secret: V4l1Ji7u5fQnt0wcx9HDCE_zg_V7_S8K
+ws_url: ws://127.0.0.1:7880
+redis:
+  address: 127.0.0.1:6379
+# Audio-only room composite recordings are written here (mounted volume).
+# insecure allows ws:// on the loopback.
+insecure: true

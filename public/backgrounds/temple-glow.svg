@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fdfbf5"/>
+      <stop offset="1" stop-color="#f3e9d6"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.42" r="0.55">
+      <stop offset="0" stop-color="#ffdf9e" stop-opacity="0.85"/>
+      <stop offset="1" stop-color="#ffdf9e" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#bg)"/>
+  <circle cx="960" cy="470" r="420" fill="url(#glow)"/>
+  <!-- simple temple silhouette -->
+  <g fill="#b08968" opacity="0.85">
+    <rect x="830" y="640" width="260" height="240" rx="6"/>
+    <path d="M960 380 L1090 640 H830 Z"/>
+    <path d="M960 300 L1040 470 H880 Z" opacity="0.9"/>
+    <rect x="945" y="250" width="30" height="70" rx="4"/>
+    <circle cx="960" cy="238" r="16"/>
+  </g>
+  <g fill="#9c7a5b" opacity="0.55">
+    <rect x="640" y="700" width="130" height="180" rx="6"/>
+    <path d="M705 600 L775 700 H635 Z"/>
+    <rect x="1150" y="700" width="130" height="180" rx="6"/>
+    <path d="M1215 600 L1285 700 H1145 Z"/>
+  </g>
+  <rect y="880" width="1920" height="200" fill="#e7d7bd"/>
+</svg>

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f4faf6"/>
+      <stop offset="1" stop-color="#e8f2ea"/>
+    </linearGradient>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#bg)"/>
+  <!-- soft lotus silhouettes -->
+  <g fill="#dcefe2">
+    <path d="M300 900 Q 370 760 440 900 Q 370 960 300 900 Z"/>
+    <path d="M480 940 Q 550 800 620 940 Q 550 1000 480 940 Z"/>
+    <path d="M1500 880 Q 1570 740 1640 880 Q 1570 940 1500 880 Z"/>
+    <path d="M1680 950 Q 1750 810 1820 950 Q 1750 1010 1680 950 Z"/>
+  </g>
+  <g fill="#cfe6d6" opacity="0.9">
+    <path d="M820 980 Q 900 820 980 980 Q 900 1050 820 980 Z"/>
+    <path d="M980 990 Q 1060 830 1140 990 Q 1060 1060 980 990 Z"/>
+    <ellipse cx="980" cy="1010" rx="180" ry="40" fill="#bcd9c6"/>
+  </g>
+  <!-- gentle circles -->
+  <circle cx="1650" cy="220" r="130" fill="#eef7f0"/>
+  <circle cx="1650" cy="220" r="90" fill="#e2f0e6"/>
+  <circle cx="240" cy="240" r="90" fill="#eef7f0"/>
+</svg>

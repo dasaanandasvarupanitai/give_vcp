@@ -1,0 +1,81 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Signed-in helper. Hosts carry a canAdmin custom claim (set by backend).
+    function signedIn() {
+      return request.auth != null;
+    }
+    function isHost() {
+      return signedIn() && request.auth.token.canAdmin == true;
+    }
+
+    // Batch metadata — hosts manage, students may read the live room link.
+    match /Batches/{batchId} {
+      allow read: if signedIn();
+      allow write: if false; // Admin SDK only
+    }
+
+    // Source of truth for enrollment. Read-only for clients, hosts included;
+    // only the Admin backend writes.
+    match /Batches_Students/{docId} {
+      allow read: if isHost();
+      allow write: if false;
+    }
+
+    // Host roster.
+    match /Hosts_Admins/{docId} {
+      allow read: if false; // backend only — never expose the host list to clients
+      allow write: if false;
+    }
+
+    // Proctoring data. Students have ZERO access to other people's rows;
+    // hosts read for reports.
+    match /LiveSessions/{docId} {
+      allow read: if isHost();
+      allow write: if false;
+    }
+
+    // One-device flags. Backend only.
+    match /active_sessions/{docId} {
+      allow read: if isHost();
+      allow write: if false;
+    }
+
+    // Waiting room. Hosts watch the list; guests/students cannot enumerate it.
+    match /WaitingRoom/{reqId} {
+      allow read: if isHost();
+      allow write: if false;
+    }
+
+    // Per-room state (spotlight, subhosts, recording flag) — needed to render
+    // the spotlight, including for guest listeners. Backend writes.
+    match /Rooms/{roomName} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // Host -> student prompts (unmute/camera requests, breakout moves...).
+    // Readable without a session so guests still see spotlight/class-end
+    // commands; payloads never contain tokens or personal data.
+    match /room_commands/{docId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // Chat + raise hand are written through /api/controls (Admin SDK).
+    match /room_messages/{docId} {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+    match /room_hands/{docId} {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+
+    // Deny everything else.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

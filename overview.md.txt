@@ -1,0 +1,83 @@
+1. Executive Summary & Core Objective
+This application is a strict, highly controlled Virtual Classroom and Proctoring system. Unlike consumer video apps (Zoom), this platform prioritizes absolute administrative authority, automated attendance tracking, and strict camera enforcement. It is designed for an educational environment where 50-200 students must be monitored, tracked, and controlled.
+
+2. Technology Stack & Infrastructure
+Frontend & Backend: Next.js (App Router) with React.
+Database & Auth: Firebase Firestore (Shared with existing Student Management System) + Firebase Google Authentication.
+Video Engine: LiveKit (Open-source, self-hosted).
+Hosting Infrastructure:
+The entire Next.js app and the LiveKit video engine are hosted together on a single Hetzner Cloud VPS (CPX41: 8 vCPU, 16GB RAM, 240GB NVMe).
+This bypasses Vercel’s 100GB bandwidth limit completely. Traffic flows directly to Hetzner, utilizing its 20TB free monthly bandwidth. Vercel costs remain $0.
+Firebase remains on the Google Cloud Free Tier. Database reads/writes are kept minimal by relying on LiveKit webhooks for heavy tracking.
+Total Operating Cost: ~$14/month ($168/year).
+3. Database Architecture & Security (Firebase Firestore)
+The database uses strict separation of concerns to prevent student tampering.
+
+Batches_Students Collection (Source of Truth): Contains Student Name, Email, Batch ID, Allowed IP. Security Rule: Students can only READ their own data. Only the Admin backend can WRITE to this.
+LiveSessions Collection (Active Folder): Contains real-time class tracking. Security Rule: Students have ZERO write access. Only the Next.js backend (receiving LiveKit webhooks) can write here.
+WaitingRoom Collection: Holds guest listeners and auto-kicked students waiting for admission.
+4. Authentication & Seamless Access Flow
+Students never type passwords or emails into the video app.
+
+The Permanent Link: The Admin dashboard generates a permanent link for a specific batch (e.g., class.yourdomain.com/join?batch=BatchA).
+Silent Handoff: The student is logged into the existing portal on Vercel. They click the link. Their browser goes to the Hetzner server.
+Session Check: The Next.js app uses Firebase onAuthStateChanged. Because it shares the same Firebase project, it silently recognizes the student's Google session. No login screen is shown.
+One-Email, One-Device Rule: The backend checks Firebase. If the student already has an active_session: true flag, any secondary device trying to join with the same email is instantly rejected.
+Batch Verification: Next.js reads the ?batch=BatchA metadata from the URL, grabs the student's email, and checks the Batches_Students collection.
+Match: A LiveKit JWT token is generated, and the student enters the class instantly.
+No Match (Guest): The student is denied a video token and placed in the "Others" waiting room list in Firebase.
+5. The Dual Waiting Room System
+The waiting room is split into two separate lists on the Admin Dashboard to keep proctoring organized:
+
+"Others" List (Guest Listeners): People who clicked the link but are not registered in the batch database. Host/Sub-host sees them in a list and can manually click "Admit" to issue a temporary LiveKit token.
+"Student" List (Kicked Students): When a student violates the 5-minute camera-off rule, they are auto-kicked from the LiveKit room and placed here. Host/Sub-host can manually click "Readmit," which issues a new token and resets their tracking timers.
+6. Real-Time Proctoring & Tracking Engine
+All tracking is handled securely server-to-server. Students cannot fake attendance.
+
+Automated Attendance: When a student joins/leaves, LiveKit sends a webhook to the Next.js backend. Next.js writes exact timestamps to Firebase LiveSessions.
+Rejoin Tracking: If a student's connection drops and they rejoin, the webhook registers a new join_time and increments a rejoin_count in the database.
+The 5-Minute Auto-Kick Rule:
+LiveKit fires a webhook when a student turns off their camera.
+Next.js records camera_off_start time in Firebase.
+A background timer (cron job) checks the database every minute.
+If current_time - camera_off_start > 5 minutes, Next.js uses the LiveKit Server API to revoke the student's token, physically removing them from the room and moving them to the "Student" Waiting Room list.
+7. Host & Sub-Host Controls (Admin Dashboard)
+The Admin Dashboard is the control center. Only the Admin sees the homepage (which lists all batches from Firebase). Hosts have absolute authority over the room.
+
+Start Instant Class: Admin clicks a batch, starts a LiveKit room, and gets the shareable permanent link.
+Promote Sub-Host: Host can click any student to promote them to Sub-host. Next.js issues a new LiveKit token with canAdmin: true, instantly unlocking host UI controls on that student's screen.
+Audio Muting:
+"Mute All" button (force mutes every participant).
+"Mute All Except Host" button.
+Manual mute for individual students.
+"Unmute Request" (sends a prompt to a student's UI asking them to unmute).
+Camera Controls:
+"Request Camera On" (sends a prompt to a student asking them to enable video).
+Participant Management: Kick, move to breakout room, or readmit from waiting room.
+Video Pinning/Spotlighting:
+Host Spotlight: Host can select 1-2 members. Next.js writes their IDs to a pinned_speakers array in Firebase. Every student's UI listens to this and forces those specific video feeds into the large main view.
+Audio Recording: A "Start Recording" button visible ONLY to the Host. Uses LiveKit Egress to record audio-only directly to the Hetzner server's NVMe storage as an MP3 file. No student sees any recording indicators.
+8. Student Interface & Features
+The student UI is designed to be distraction-free and strictly for viewing/participating. Students have no control over the database or room settings.
+
+Local Pinning: Students can right-click any participant's video to pin them locally to their own screen, without affecting what other students see.
+Raise Hand: A button that writes a simple flag to Firebase. A hand icon instantly appears next to their name on the Host's dashboard.
+Virtual Backgrounds: Uses MediaPipe (Google's lightweight WebAssembly model) and Canvas API. Allows background blur or image replacement without draining CPU. Face filters are entirely excluded to keep the app lightweight.
+Text Chat: Basic real-time text chat for asking questions without unmuting.
+Compliance Prompts: When the host sends an "Unmute Request" or "Camera On Request," a modal pops up on the student's screen with "Accept" or "Deny" buttons.
+9. Reporting & Analytics Dashboard
+A dedicated page in the Next.js app that queries the Firebase LiveSessions collection. It provides a per-student view of their class behavior.
+
+Per-Student Report Data:
+Total attendance per class (Present/Absent).
+Exact Join Time and Leave Time.
+Total duration the camera was ON vs. OFF.
+Number of times the student left the class and rejoined.
+This data is calculated purely from the server-side LiveKit webhooks, ensuring 100% accurate, tamper-proof reporting.
+10. Explicitly Excluded Features
+To keep server costs low, CPU usage minimal, and the codebase lean, the following features are explicitly NOT part of this app:
+
+No AI features.
+No Cloud Video Recording (only host-initiated local audio recording).
+No Face Filters or beauty effects.
+No complex reactions/emojis floating across the screen.

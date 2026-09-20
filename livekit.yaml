@@ -1,0 +1,21 @@
+# Minimal self-host config. TLS: terminate at your reverse proxy (wss://livekit.yourdomain.com -> :7880)
+port: 7880
+bind_addresses:
+  - "0.0.0.0"
+rtc:
+  tcp_port: 7881
+  port_range_start: 7882
+  port_range_end: 7892
+  use_external_ip: false
+turn:
+  enabled: false
+keys:
+  # Filled by docker-compose env LIVEKIT_KEYS (API_KEY: SECRET)
+webhook:
+  api_key: devkey
+  urls:
+    - http://app:3000/api/livekit-webhook
+logging:
+  level: debug
+redis:
+  address: redis:6379

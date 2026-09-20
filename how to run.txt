@@ -1,0 +1,14 @@
+Start after PC restart:
+sudo docker compose up -d
+
+Rebuild (only after code changes):
+sudo docker compose up -d --build
+
+Stop:
+sudo docker compose down
+
+See app logs / errors:
+sudo docker compose logs -f app
+
+Free leftover storage after a rebuild:
+docker image prune -f

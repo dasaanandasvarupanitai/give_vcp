@@ -1,0 +1,21 @@
+node_modules
+.next
+.git
+.gitignore
+*.log
+.DS_Store
+Thumbs.db
+fetch-rules.mjs
+validate-rules.mjs
+inspect-firestore.mjs
+check-hosts.mjs
+firestore.rules.published.txt
+firestore.rules.merged
+firestore.rules
+firestore.indexes.json
+README.md
+overview.md.txt
+
+# NOTE: .env is intentionally NOT ignored — NEXT_PUBLIC_* vars are baked into
+# the client bundle at build time and the app relies on .env being present in
+# the build stage. Do not add .env here unless you switch to build args.

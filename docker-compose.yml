@@ -1,0 +1,76 @@
+# Proctored Classroom — Next.js + LiveKit on one Hetzner VPS.
+# TLS termination is expected on a reverse proxy (Caddy/Traefik) in front.
+# Fill secrets from your .env before running: docker compose --env-file .env up -d
+
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_OPTIONS=--dns-result-order=ipv4first
+      - NEXT_PUBLIC_FIREBASE_API_KEY=${NEXT_PUBLIC_FIREBASE_API_KEY}
+      - NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN=${NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN}
+      - NEXT_PUBLIC_FIREBASE_PROJECT_ID=${NEXT_PUBLIC_FIREBASE_PROJECT_ID}
+      - NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET=${NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET}
+      - NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=${NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID}
+      - NEXT_PUBLIC_FIREBASE_APP_ID=${NEXT_PUBLIC_FIREBASE_APP_ID}
+      - "FIREBASE_SERVICE_ACCOUNT_KEY=${FIREBASE_SERVICE_ACCOUNT_KEY:-}"
+      - NEXT_PUBLIC_LIVEKIT_URL=${NEXT_PUBLIC_LIVEKIT_URL}
+      - LIVEKIT_API_KEY=${LIVEKIT_API_KEY}
+      - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET}
+      - LIVEKIT_HOST=${LIVEKIT_HOST:-http://livekit:7880}
+      - ENABLE_CRON=${ENABLE_CRON:-true}
+      - CRON_SECRET=${CRON_SECRET}
+      - NEXT_PUBLIC_APP_URL=${NEXT_PUBLIC_APP_URL}
+      - NEXT_PUBLIC_PORTAL_URL=${NEXT_PUBLIC_PORTAL_URL:-}
+      - RECORDINGS_DIR=/app/recordings
+    volumes:
+      # Host bind mount (WSL ext4) — named-volume dir perms reverted once and
+      # killed the MP3 upload with "permission denied". A host dir we chmod
+      # ourselves cannot be silently reset by Docker.
+      - /var/lib/give_vcp/recordings:/app/recordings
+    depends_on:
+      - livekit
+
+  livekit:
+    image: livekit/livekit-server:latest
+    restart: unless-stopped
+    command: --config /etc/livekit.yaml
+    environment:
+      - NODE_IP=127.0.0.1
+      - "LIVEKIT_KEYS=${LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET}"
+    volumes:
+      - ./livekit.yaml:/etc/livekit.yaml:ro
+    ports:
+      - "7880:7880"
+      - "7881:7881"
+      - "7882-7892:7882-7892/udp"
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      # Loopback-only publish: the egress container runs on the host network
+      # (see its config) and reaches redis here. Never exposed to the LAN.
+      - "127.0.0.1:6379:6379"
+
+  egress:
+    image: livekit/egress:latest
+    restart: unless-stopped
+    # Host networking: LiveKit advertises NODE_IP=127.0.0.1 for WSL mirrored
+    # loopback, so the egress Chrome must dial 127.0.0.1 from the host netns
+    # (container-netns 127.0.0.1 would be the egress container itself, and
+    # recording ICE would never connect). On the VPS with a real IP this can
+    # revert to the default bridge network + service-name URLs.
+    network_mode: host
+    environment:
+      - EGRESS_CONFIG_FILE=/etc/egress.yaml
+    volumes:
+      - ./egress.yaml:/etc/egress.yaml:ro
+      - /var/lib/give_vcp/recordings:/app/recordings
+    depends_on:
+      - redis
+      - livekit
+

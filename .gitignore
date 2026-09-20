@@ -1,0 +1,11 @@
+node_modules
+.next
+out
+.env
+.env.local
+.env.production
+recordings
+*.log
+.DS_Store
+next-env.d.ts
+tsconfig.tsbuildinfo

@@ -1,0 +1,80 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
+import VideoRoom, { type RoomAuth } from "@/components/VideoRoom";
+import { api, storeToken } from "@/lib/client-auth";
+
+export default function RoomPage() {
+  const params = useParams<{ roomName: string }>();
+  const search = useSearchParams();
+  const router = useRouter();
+  const room = decodeURIComponent(params.roomName);
+  const batchId = search.get("batch") || "";
+  const [auth, setAuth] = useState<RoomAuth | null>(null);
+  const [checked, setChecked] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      // The SERVER decides entry: session cookie + readmission gate.
+      const res = await api(`/api/room-session?room=${encodeURIComponent(room)}`);
+      console.log(`[room] session gate -> ${res.status}`);
+      if (cancelled) return;
+      const d = res.data as Record<string, unknown> | null;
+      if (res.ok && d && typeof d.token === "string" && d.token) {
+        setAuth({
+          token: d.token as string,
+          url: (d.url as string) || "",
+          role: ((d.role as string) as RoomAuth["role"]) || "student",
+          identity: (d.identity as string) || "",
+          batchName: (d.batchName as string) || "",
+          classCode: (d.classCode as string) || "",
+          canShare: d.canShare as boolean | undefined,
+          startMuted: d.startMuted as boolean | undefined,
+          hostEmail: (d.hostEmail as string) || "",
+          subhosts: (d.subhosts as string[]) || [],
+          guests: (d.guests as string[]) || [],
+          shareOk: (d.shareOk as string[]) || [],
+          spotlight: (d.spotlight as string[]) || [],
+          recordingActive: d.recordingActive as boolean | undefined,
+          flags: d.flags as RoomAuth["flags"],
+        });
+        setChecked(true);
+      } else {
+        // FALLBACK: re-ask via /api/token — that route IS a server gate
+        // (open readmission ticket = 403, never enters). No ungated path.
+        const t = await api("/api/token", { body: { room, batchId } });
+        if (cancelled) return;
+        if (t.ok && t.data && typeof t.data.token === "string") {
+          console.log("[room] session gate unavailable — entered via token gate");
+          storeToken(room, t.data);
+          setAuth({ ...(t.data as RoomAuth), identity: ((t.data as Record<string, unknown>).identity as string) || "" });
+          setChecked(true);
+        } else {
+          router.replace(`/join?room=${encodeURIComponent(room)}&batch=${encodeURIComponent(batchId)}`);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [room, batchId, router]);
+
+  // Back/forward cache must never resurrect a half-dead class page.
+  useEffect(() => {
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) window.location.reload();
+    };
+    window.addEventListener("pageshow", onPageShow);
+    return () => window.removeEventListener("pageshow", onPageShow);
+  }, []);
+
+  if (!checked || !auth) {
+    return <div className="p-6 text-center text-slate-400">Connecting…</div>;
+  }
+
+  return (
+    <VideoRoom auth={auth} room={room} batchId={batchId} />
+  );
+}

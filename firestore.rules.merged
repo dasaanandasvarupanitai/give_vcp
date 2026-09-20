@@ -1,0 +1,289 @@
+// ============================================================================
+// MERGED FIRESTORE RULES — DRAFT FOR REVIEW. Nothing has been published yet.
+// Structure: the currently PUBLISHED rules (fetched 2026-09-17), byte-for-byte,
+// followed by the give_vcp (proctored classroom) match blocks appended at the
+// end. Firestore allows are additive: the appended blocks only ever GRANT extra
+// access for the new collections; every old line keeps its exact old meaning.
+//
+// To publish: Firebase Console → Firestore Database → Rules → replace the
+// entire text with this file's content → Publish.
+// Do NOT run `firebase deploy --only firestore:rules` on the repo's original
+// firestore.rules — that would REPLACE everything with only the new blocks.
+// ============================================================================
+
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isTeacher() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == "teacher";
+    }
+
+    // Batch membership index for student checks
+    function isMemberOfBatch(batchId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/batches/$(batchId)/members/$(request.auth.uid));
+    }
+
+    // Teachers have FULL ACCESS to everything - no restrictions
+    match /{document=**} {
+      allow read, write: if isTeacher();
+    }
+
+    // Below are student and general constraints (applies when NOT a teacher)
+
+    // Users
+    match /users/{userId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && request.auth.uid == userId;
+      allow update, delete: if isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Teachers collection (for teacher management)
+    match /teachers/{email} {
+      allow read: if isSignedIn();
+      // Only teachers can write (already covered by global rule above)
+      allow write: if isTeacher();
+    }
+
+    // Course Groups
+    match /courseGroups/{groupId} {
+      allow read: if isSignedIn();
+      // Writes are already allowed for teachers above; no student writes
+      allow write: if false;
+    }
+
+    // Batches
+    match /batches/{batchId} {
+      // Students: can read if enrolled OR if batch is active (for class code validation during enrollment)
+      // For queries, Firestore needs simple rules - check isActive first (no nested document reads)
+      // This allows queries for active batches needed for class code validation
+      allow read: if isSignedIn() && (
+        resource.data.isActive == true ||
+        isMemberOfBatch(batchId)
+      );
+      // Writes denied for students (teachers allowed globally above)
+
+      // Membership index docs
+      match /members/{studentId} {
+        allow read: if isSignedIn() && request.auth.uid == studentId;
+        allow write: if false; // Managed by server/teacher; teachers are allowed globally
+      }
+    }
+
+    // Tasks
+    match /tasks/{taskId} {
+      // Students: can read tasks of batches where they are enrolled
+      // When using get() in other rules, resource refers to the document being read
+      allow read: if isSignedIn() && isMemberOfBatch(resource.data.batchId);
+      // No student writes
+      allow write: if false;
+    }
+
+    // Enrollments (operational records)
+    match /enrollments/{enrollmentId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && request.resource.data.studentId == request.auth.uid;
+      allow update: if isSignedIn() && request.resource.data.studentId == request.auth.uid;
+      allow delete: if isSignedIn() && resource.data.studentId == request.auth.uid;
+      // Teachers can already read/write via global teacher rule
+    }
+
+    // Submissions
+    match /submissions/{submissionId} {
+      // Teachers can read all submissions (covered by global rule above)
+      // Students: only the owner can read (no batch-wide student visibility)
+      allow read: if isSignedIn() && (
+        isTeacher() || resource.data.studentId == request.auth.uid
+      );
+
+      // Create: only owner student; verify student is a member of the batch
+      // Note: We check batch membership which ensures the student can only submit
+      // to batches they're enrolled in. The taskId field provides additional validation.
+      // The batchId validation against task is handled client-side and by the fact
+      // that students can only access tasks from their enrolled batches.
+      allow create: if isSignedIn()
+        && request.resource.data.studentId == request.auth.uid
+        && isMemberOfBatch(request.resource.data.batchId)
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.updatedAt is timestamp
+        && request.resource.data.taskId is string
+        && request.resource.data.batchId is string;
+
+      // Update: only the owner student (teachers already allowed globally)
+      allow update: if isSignedIn()
+        && resource.data.studentId == request.auth.uid
+        && request.resource.data.studentId == resource.data.studentId
+        && request.resource.data.taskId == resource.data.taskId
+        && request.resource.data.batchId == resource.data.batchId;
+
+      // Delete: only the owner student (teachers allowed globally)
+      allow delete: if isSignedIn() && resource.data.studentId == request.auth.uid;
+    }
+
+        // Allow public creation of future batch requests
+    match /futureBatchRequests/{requestId} {
+      allow create: if true;
+      allow read, update, delete: if request.auth != null; // Restrict read/write to authenticated users/admins
+    }
+
+    // Comments
+    match /comments/{commentId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn()
+        && request.resource.data.authorId == request.auth.uid
+        && request.resource.data.createdAt is timestamp;
+      allow update, delete: if isSignedIn() && resource.data.authorId == request.auth.uid;
+    }
+
+    // Task Bookmarks
+    match /taskBookmarks/{bookmarkId} {
+      // Students: can read their own bookmarks
+      allow read: if isSignedIn() && (
+        isTeacher() || resource.data.studentId == request.auth.uid
+      );
+
+      // Create: only owner student; verify student is a member of the batch
+      allow create: if isSignedIn()
+        && request.resource.data.studentId == request.auth.uid
+        && isMemberOfBatch(request.resource.data.batchId)
+        && request.resource.data.taskId is string
+        && request.resource.data.batchId is string
+        && request.resource.data.createdAt is timestamp;
+
+      // Delete: only the owner student (teachers allowed globally)
+      allow delete: if isSignedIn() && resource.data.studentId == request.auth.uid;
+
+      // No updates allowed (bookmarks are create/delete only)
+      allow update: if false;
+    }
+
+    // Quotes - public read access, teachers can write
+    match /quotes/{quoteId} {
+      allow read: if true; // Public read access
+      allow write: if isTeacher(); // Only teachers can write
+    }
+
+    // Testimonials - public read access, teachers can write
+    match /testimonials/{testimonialId} {
+      allow read: if true; // Public read access
+      allow write: if isTeacher(); // Only teachers can write
+    }
+
+    // Courses - public read access, teachers can write
+    match /courses/{courseId} {
+      allow read: if true; // Public read access
+      allow write: if isTeacher(); // Only teachers can write
+    }
+
+    // About page access management
+    match /aboutPages/{pageSlug} {
+      allow read: if true;
+      allow write: if isTeacher();
+    }
+
+        // Allow anyone to submit a new question, as long as it's marked 'pending'
+    match /publicQuestions/{questionId} {
+      allow create: if request.resource.data.status == 'pending'
+                    && request.resource.data.keys().hasAll(['name', 'whatsappNumber', 'question', 'createdAt', 'status']);
+
+      // Note: Admins/teachers already have full access to read, update, and delete
+      // these questions because of your global rule:
+      // match /{document=**} { allow read, write: if isTeacher(); }
+    }
+
+    // Allow anyone (even unauthenticated) to read approved questions
+		match /publicQuestions/{questionId} {
+  		allow read: if resource.data.status == "approved";
+  		allow create: if request.resource.data.status == "pending";
+  		allow update, delete: if isTeacher();
+		}
+
+    // ========================================================================
+    // give_vcp — proctored classroom (APPENDED 2026-09-17)
+    // Collections are distinct from the ones above (case-sensitive IDs:
+    // `Batches` here vs the old app's `batches`). Server writes all go through
+    // the Admin SDK, which bypasses rules — these govern client reads only.
+    // NOTE: the repo's global deny-all catch-all is intentionally NOT appended:
+    // allows are additive in Firestore, so `if false` would grant nothing and
+    // block nothing — and silently keeping it out avoids any confusion that it
+    // might restrict the old collections above (it wouldn't, but why carry it).
+    // ========================================================================
+    function signedIn() {
+      return request.auth != null;
+    }
+    function isHost() {
+      return signedIn() && request.auth.token.canAdmin == true;
+    }
+
+    // Batch metadata — hosts manage, students may read the live room link.
+    match /Batches/{batchId} {
+      allow read: if signedIn();
+      allow write: if false; // Admin SDK only
+    }
+
+    // Source of truth for enrollment. Read-only for clients, hosts included;
+    // only the Admin backend writes.
+    match /Batches_Students/{docId} {
+      allow read: if isHost();
+      allow write: if false;
+    }
+
+    // Host roster.
+    match /Hosts_Admins/{docId} {
+      allow read: if false; // backend only — never expose the host list to clients
+      allow write: if false;
+    }
+
+    // Proctoring data. Students have ZERO access to other people's rows;
+    // hosts read for reports.
+    match /LiveSessions/{docId} {
+      allow read: if isHost();
+      allow write: if false;
+    }
+
+    // One-device flags. Backend only.
+    match /active_sessions/{docId} {
+      allow read: if isHost();
+      allow write: if false;
+    }
+
+    // Waiting room. Hosts watch the list; guests/students cannot enumerate it.
+    match /WaitingRoom/{reqId} {
+      allow read: if isHost();
+      allow write: if false;
+    }
+
+    // Per-room state (spotlight, subhosts, recording flag) — needed to render
+    // the spotlight, including for guest listeners. Backend writes.
+    match /Rooms/{roomName} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // Host -> student prompts (unmute/camera requests, breakout moves...).
+    // Readable without a session so guests still see spotlight/class-end
+    // commands; payloads never contain tokens or personal data.
+    match /room_commands/{docId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // Chat + raise hand are written through /api/controls (Admin SDK).
+    match /room_messages/{docId} {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+    match /room_hands/{docId} {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+
+  }
+}
