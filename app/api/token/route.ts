@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { adminDb, isHost } from "@/lib/firebase-admin";
 import { requireUser } from "@/lib/api-auth";
-import { createToken } from "@/lib/livekit";
+import { createToken, roomService } from "@/lib/livekit";
 import { findUserByEmail, getBatchById } from "@/lib/portal";
 import { isEnrolledCached } from "@/lib/roster-cache";
 import { COL, type RoomDoc } from "@/lib/types";
@@ -50,11 +50,12 @@ function kickBlockActive(d: { status?: string }) {
     .collection(COL.waitingRoom)
     .where("email", "==", user.email)
     .where("room", "==", room)
-    .where("reason", "==", "camera_off")
+    .where("reason", "in", ["camera_off", "host_removed"])
     .limit(5)
     .get();
   const blockedTicket = pending.docs.find((d) => kickBlockActive(d.data() as { status?: string }));
   if (blockedTicket) {
+    console.log(`[token] reject ${user.email}: awaiting_readmission`);
     return NextResponse.json(
       { error: "awaiting_readmission", reqId: blockedTicket.id },
       { status: 403 }
@@ -64,6 +65,9 @@ function kickBlockActive(d: { status?: string }) {
   // Role resolution. Guests keep camera+mic but are exempt from the camera rule.
   const roomDoc = await db.collection(COL.rooms).doc(room).get();
   const roomData = roomDoc.exists ? (roomDoc.data() as RoomDoc) : null;
+  // Batch resolution: the link's ?batch= is authoritative, but room links and
+  // raw refreshes carry none — the Rooms doc always knows this class's batch.
+  const batchId = body.batchId || roomData?.batchId || "";
   let role: "host" | "subhost" | "guest" | "student";
   if (host) {
     role = "host";
@@ -72,11 +76,17 @@ function kickBlockActive(d: { status?: string }) {
   } else if (roomData?.guests?.includes(user.email)) {
     role = "guest";
   } else {
-    if (!body.batchId) return NextResponse.json({ error: "batch_required" }, { status: 403 });
+    if (!batchId) {
+      console.log(`[token] reject ${user.email}: batch_required`);
+      return NextResponse.json({ error: "batch_required" }, { status: 403 });
+    }
     const portalUser = await findUserByEmail(user.email);
     // Roster cache (Redis) — loaded once per class, zero Firestore reads per join.
-    const enrolled = await isEnrolledCached(user.email, portalUser?.id || "", body.batchId);
-    if (!enrolled) return NextResponse.json({ error: "not_enrolled" }, { status: 403 });
+    const enrolled = await isEnrolledCached(user.email, portalUser?.id || "", batchId);
+    if (!enrolled) {
+      console.log(`[token] reject ${user.email}: not_enrolled`);
+      return NextResponse.json({ error: "not_enrolled" }, { status: 403 });
+    }
     role = "student";
   }
   // Class-liveness gate: nobody but the host can enter a room that has no
@@ -117,16 +127,31 @@ function kickBlockActive(d: { status?: string }) {
       if (isBreakoutMove) {
         await activeRef.delete().catch(() => {});
       } else if (fresh) {
-        if (data.room !== room) {
+        // A fresh heartbeat alone is NOT proof of presence — a zombie tab
+        // keeps beating long after its media connection died. Ask the media
+        // server: only a LIVE participant truly holds the slot.
+        let inRoom = false;
+        try {
+          const parts = await roomService().listParticipants(room);
+          inRoom = parts.some((p) => p.identity === user.email);
+        } catch {
+          /* media server unreachable — fall back to the heartbeat truth */
+        }
+        if (!inRoom) {
+          await activeRef.delete().catch(() => {});
+          console.log(`[token] ghost slot freed for ${user.email} room=${room}`);
+        } else if (data.room !== room) {
+          console.log(`[token] reject ${user.email}: device_limit (live in ${data.room})`);
           return NextResponse.json(
             { error: "device_limit", detail: "This account is already live in another class." },
             { status: 409 }
           );
+        } else {
+          return NextResponse.json(
+            { error: "device_limit", detail: "This account is already in this class on another device/tab." },
+            { status: 409 }
+          );
         }
-        return NextResponse.json(
-          { error: "device_limit", detail: "This account is already in this class on another device/tab." },
-          { status: 409 }
-        );
       }
     }
   }
@@ -142,7 +167,7 @@ function kickBlockActive(d: { status?: string }) {
   if (!roomData) {
     await roomDoc.ref.set({
       roomName: room,
-      batchId: body.batchId || "",
+      batchId,
       hostEmail: role === "host" ? user.email : "",
       isLive: true,
       createdAt: Date.now(),
@@ -154,8 +179,8 @@ function kickBlockActive(d: { status?: string }) {
   // Real batch display name (portal `batches` collection), for the room header.
   let batchName = "";
   let classCode = "";
-  if (body.batchId || roomData?.batchId) {
-    const batch = await getBatchById(body.batchId || roomData?.batchId || "");
+  if (batchId) {
+    const batch = await getBatchById(batchId);
     if (batch) {
       batchName = batch.name || "";
       classCode = batch.classCode || "";
@@ -169,7 +194,7 @@ function kickBlockActive(d: { status?: string }) {
     role,
     canShare,
     canUnmute,
-    metadata: { batchId: body.batchId || roomData?.batchId || "", role, email: user.email },
+    metadata: { batchId, role, email: user.email },
   });
 
   // Server-side session: the browser gets an opaque HttpOnly cookie, the

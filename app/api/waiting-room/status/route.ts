@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { adminDb } from "@/lib/firebase-admin";
+import { createToken } from "@/lib/livekit";
 import { createSession, indexSession, SESSION_COOKIE } from "@/lib/room-sessions";
 import { COL, type WaitingRoomDoc } from "@/lib/types";
 
@@ -57,38 +58,91 @@ export async function GET(req: Request) {
   }
 
   if (data.status === "admitted") {
-    const res: Record<string, unknown> = {
+    const role = data.role === "student" ? "student" : "guest";
+    const identity = data.email || data.guestId || "";
+    let token = data.token || "";
+    if (!token) {
+      // Token already consumed (page re-opened, later poll). The host HAS
+      // approved this person for this room — re-mint so one Admit means entry
+      // for the whole class. Never into a dead class, though.
+      const rd = await adminDb()
+        .collection(COL.rooms)
+        .doc(data.room)
+        .get()
+        .catch(() => null);
+      const live = rd?.exists ? (rd.data() as { isLive?: boolean }).isLive !== false : false;
+      if (!live) {
+        return NextResponse.json({
+          status: "ended",
+          batchId: data.batchId || "",
+          type: data.type || "guest",
+        });
+      }
+      // NEVER re-mint over an open camera-kick: if this person currently has
+      // a waiting/denied camera_off ticket, the only way back in is turning
+      // the camera on (auto-readmit) or a fresh host admit. A saved old
+      // ticket id must not become a backdoor.
+      if (data.email) {
+        const openKick = await adminDb()
+          .collection(COL.waitingRoom)
+          .where("email", "==", data.email)
+          .where("room", "==", data.room)
+          .where("reason", "in", ["camera_off", "host_removed"])
+          .limit(10)
+          .get()
+          .catch(() => null);
+        const blocked = openKick?.docs.some(
+          (d) =>
+            d.id !== doc.id &&
+            ["waiting", "denied"].includes((d.data() as WaitingRoomDoc).status || "")
+        );
+        if (blocked) {
+          console.log(`[wr] re-mint refused, open kick: ${data.email}`);
+          return NextResponse.json({
+            status: "ended",
+            batchId: data.batchId || "",
+            type: data.type || "guest",
+          });
+        }
+      }
+      token = await createToken({
+        identity: identity || `guest_${reqId}`,
+        name: data.name || "",
+        room: data.room,
+        role,
+        metadata: { batchId: data.batchId || "", role, email: data.email || "" },
+      });
+      console.log(`[wr] re-mint ${identity || reqId} role=${role} room=${data.room}`);
+    }
+    // Server-side handoff: token goes into a Redis session + HttpOnly
+    // cookie — plus the legacy raw-token path that guest entry relies on.
+    const sid = await createSession({
+      identity: identity || `guest_${reqId}`,
+      room: data.room,
+      role,
+      token,
+      url: process.env.NEXT_PUBLIC_LIVEKIT_URL,
+      name: data.name || "",
+    });
+    await indexSession(data.room, identity || `guest_${reqId}`, sid).catch(() => {});
+    await doc.ref.update({ token: "" }).catch(() => {});
+    const out = NextResponse.json({
       status: "admitted",
       room: data.room,
-      role: data.role || "listener",
-      identity: data.email || data.guestId || "",
+      role,
+      identity,
       name: data.name,
-    };
-    if (data.token) {
-      // Server-side handoff: token goes into a Redis session + HttpOnly
-      // cookie — it is never exposed to page JavaScript.
-      const sid = await createSession({
-        identity: data.email || data.guestId || "",
-        room: data.room,
-        role: (res.role as string) || "listener",
-        token: data.token,
-        url: process.env.NEXT_PUBLIC_LIVEKIT_URL,
-        name: data.name || "",
-      });
-      await indexSession(data.room, data.email || data.guestId || "", sid).catch(() => {});
-      res.token = data.token; // legacy handoff — guest fallback entry
-      await doc.ref.update({ token: "" });
-      const out = NextResponse.json(res);
-      out.cookies.set(SESSION_COOKIE, sid, {
-        httpOnly: true,
-        sameSite: "lax",
-        path: "/",
-        ...(process.env.NEXT_PUBLIC_APP_URL?.startsWith("https") ? { secure: true } : {}),
-        maxAge: 6 * 60 * 60,
-      });
-      return out;
-    }
-    return NextResponse.json(res);
+      token, // legacy handoff — guest fallback entry
+      url: process.env.NEXT_PUBLIC_LIVEKIT_URL,
+    });
+    out.cookies.set(SESSION_COOKIE, sid, {
+      httpOnly: true,
+      sameSite: "lax",
+      path: "/",
+      ...(process.env.NEXT_PUBLIC_APP_URL?.startsWith("https") ? { secure: true } : {}),
+      maxAge: 6 * 60 * 60,
+    });
+    return out;
   }
 
   return NextResponse.json({

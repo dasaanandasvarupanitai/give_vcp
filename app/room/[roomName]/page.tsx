@@ -42,12 +42,23 @@ export default function RoomPage() {
         });
         setChecked(true);
       } else {
-        // FALLBACK: re-ask via /api/token — that route IS a server gate
-        // (open readmission ticket = 403, never enters). No ungated path.
+        // FALLBACK 1: admitted guests/readmits — the host's Admit IS the
+        // credential. /api/token can never pass them (not on the roster).
+        const e = await api("/api/waiting-room/enter", { body: { room } });
+        console.log(`[room] enter gate -> ${e.status}`);
+        if (cancelled) return;
+        if (e.ok && e.data && typeof e.data.token === "string") {
+          setAuth({ ...(e.data as RoomAuth), identity: ((e.data as Record<string, unknown>).identity as string) || "" });
+          setChecked(true);
+          return;
+        }
+        // FALLBACK 2: roster people — that route IS a server gate (open
+        // readmission ticket = 403, never enters). No ungated path.
         const t = await api("/api/token", { body: { room, batchId } });
+        console.log(`[room] token gate -> ${t.status}`);
         if (cancelled) return;
         if (t.ok && t.data && typeof t.data.token === "string") {
-          console.log("[room] session gate unavailable — entered via token gate");
+          console.log("[room] entered via token gate");
           storeToken(room, t.data);
           setAuth({ ...(t.data as RoomAuth), identity: ((t.data as Record<string, unknown>).identity as string) || "" });
           setChecked(true);

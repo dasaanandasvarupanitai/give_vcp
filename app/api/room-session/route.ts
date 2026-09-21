@@ -51,7 +51,7 @@ export async function GET(req: Request) {
       .collection(COL.waitingRoom)
       .where("email", "==", user.email)
       .where("room", "==", room)
-      .where("reason", "==", "camera_off")
+      .where("reason", "in", ["camera_off", "host_removed"])
       .limit(5)
       .get()
       .catch(() => null);

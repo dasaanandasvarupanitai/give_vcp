@@ -4,7 +4,7 @@ import { Suspense, useCallback, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import ClientOnly from "@/components/ClientOnly";
 import WaitingView from "@/components/WaitingView";
-import { api, signInWithGoogle, storeToken, useFirebaseUser } from "@/lib/client-auth";
+import { api, storeToken, useFirebaseUser } from "@/lib/client-auth";
 
 /**
  * /join?batch=BatchA   — permanent batch link
@@ -12,7 +12,9 @@ import { api, signInWithGoogle, storeToken, useFirebaseUser } from "@/lib/client
  *
  * Flow: silent Google session check -> batch verification -> token -> room.
  * Guests fall to the "Others" waiting room; camera-kicked students to the
- * "Student" waiting list.
+ * "Student" waiting list. There is NO login page: students arrive already
+ * signed-in from the portal; a browser with no session gets the farewell
+ * card (thank-you texts only, per product decision).
  */
 
 interface AuthCheck {
@@ -21,20 +23,18 @@ interface AuthCheck {
   email?: string;
   name?: string;
   currentRoom?: string;
+  batchId?: string;
 }
 
 function JoinInner() {
   const params = useSearchParams();
   const router = useRouter();
   const { user, loading: authLoading } = useFirebaseUser();
-  const [phase, setPhase] = useState<"checking" | "need_signin" | "waiting" | "error" | "blocked">(
-    "checking"
-  );
+  const [phase, setPhase] = useState<"checking" | "waiting" | "error" | "blocked">("checking");
   const [message, setMessage] = useState("");
   const [waiting, setWaiting] = useState<{ reqId: string; guestId?: string; room: string } | null>(
     null
   );
-  const [guestName, setGuestName] = useState("");
 
   const batchId = params.get("batch") || "";
   const roomParam = params.get("room") || "";
@@ -78,11 +78,36 @@ function JoinInner() {
     [enterRoom]
   );
 
+  const knock = useCallback(
+    async (room: string, batch: string, name: string) => {
+      const req = await api("/api/waiting-room/request", { body: { room, batchId: batch, name } });
+      if (req.ok) {
+        setWaiting({
+          reqId: req.data.reqId as string,
+          guestId: req.data.guestId as string | undefined,
+          room,
+        });
+        setPhase("waiting");
+        return;
+      }
+      if (req.status === 403 && req.data.error === "no_live_class") {
+        setMessage("No class is live right now. Please wait for your teacher.");
+        setPhase("error");
+        return;
+      }
+      if (req.status === 409 && req.data.error === "already_enrolled") {
+        // Backstop: the roster says this person IS a student — enter directly.
+        await fetchToken(room, req.data.batchId || batch);
+        return;
+      }
+      setMessage("Could not join the waiting room.");
+      setPhase("error");
+    },
+    [user, fetchToken]
+  );
+
   const runFlow = useCallback(async () => {
-    if (!user) {
-      setPhase("need_signin");
-      return;
-    }
+    if (!user) return; // signed-out browsers render the farewell card
     setPhase("checking");
     const check = await api("/api/auth-check", { body: { batchId, room: roomParam } });
     if (!check.ok) {
@@ -91,6 +116,9 @@ function JoinInner() {
       return;
     }
     const info = check.data as AuthCheck;
+    // The server resolves the batch even on room links (?room=X with no
+    // ?batch=) — always trust its answer over the URL param.
+    const effBatch = info.batchId || batchId;
 
     if (info.status === "host" || info.status === "student") {
       const room = roomParam || info.currentRoom || "";
@@ -104,7 +132,7 @@ function JoinInner() {
         setPhase("error");
         return;
       }
-      await fetchToken(room, batchId);
+      await fetchToken(room, effBatch);
       return;
     }
 
@@ -115,35 +143,56 @@ function JoinInner() {
       setPhase("error");
       return;
     }
-    setMessage("You're not on this batch's roster. The host can admit you as a listener.");
-    const req = await api("/api/waiting-room/request", {
-      body: { room, batchId, name: info.name || guestName },
-    });
-    if (req.ok) {
-      setWaiting({ reqId: req.data.reqId, guestId: req.data.guestId, room });
-      setPhase("waiting");
-    } else {
-      setMessage("Could not join the waiting room.");
-      setPhase("error");
-    }
-  }, [user, batchId, roomParam, router, fetchToken, guestName]);
+    setMessage("You're not on this batch's roster. The host can admit you.");
+    await knock(room, effBatch, info.name || user.displayName || "Guest");
+  }, [user, batchId, roomParam, router, fetchToken, knock]);
 
   // Kick off once the Firebase session settles.
   useEffect(() => {
     if (authLoading) return;
-    if (!user) {
-      setPhase("need_signin");
-      return;
-    }
+    if (!user) return; // farewell card below — no login page exists
     runFlow();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authLoading, user]);
+
+  // "Ask again" from a denied/ended waiting screen: forget the old ticket and
+  // start a fresh knock (the host decides again).
+  const reknock = useCallback(async () => {
+    if (!waiting || !user) return;
+    try {
+      sessionStorage.removeItem(`wr_ticket:${waiting.room}`);
+    } catch {
+      /* ignore */
+    }
+    const room = waiting.room;
+    setWaiting(null);
+    await knock(room, batchId, user.displayName || "Guest");
+  }, [waiting, user, knock, batchId]);
 
   if (phase === "waiting" && waiting) {
     return (
       <div className="mx-auto max-w-2xl p-6">
         {message && <p className="mb-4 text-center text-sm text-amber-400">{message}</p>}
-        <WaitingView reqId={waiting.reqId} guestId={waiting.guestId} room={waiting.room} />
+        <WaitingView
+          reqId={waiting.reqId}
+          guestId={waiting.guestId}
+          room={waiting.room}
+          onReknock={reknock}
+        />
+      </div>
+    );
+  }
+
+  // No login page exists. A browser with no Google session (kicked student
+  // on a fresh device, stray link, ended class) sees the farewell texts only.
+  if (!authLoading && !user) {
+    return (
+      <div className="mx-auto flex min-h-screen max-w-md flex-col items-center justify-center p-6 text-center">
+        <div className="card space-y-3">
+          <h2 className="text-lg font-bold">Hare Krishna! All glories to Srila Prabhupada!</h2>
+          <p className="text-sm text-slate-600">Thank You for joining the class.</p>
+          <p className="text-xs text-slate-400">You can close this page now.</p>
+        </div>
       </div>
     );
   }
@@ -153,50 +202,6 @@ function JoinInner() {
       <h1 className="text-2xl font-bold">Join class</h1>
 
       {phase === "checking" && <p className="text-slate-400">Checking your enrollment…</p>}
-
-      {phase === "need_signin" && (
-        <>
-          <p className="text-slate-400">
-            No active Google session found in this browser. Sign in once to continue.
-          </p>
-          <button className="btn-primary" onClick={() => signInWithGoogle()}>
-            Continue with Google
-          </button>
-          {roomParam && (
-            <>
-              <div className="mt-6 w-full border-t border-slate-800 pt-4">
-                <p className="mb-2 text-xs uppercase tracking-wide text-slate-500">
-                  Or join as a guest listener
-                </p>
-                <input
-                  className="input mb-2"
-                  placeholder="Your name"
-                  value={guestName}
-                  onChange={(e) => setGuestName(e.target.value)}
-                />
-                <button
-                  className="btn-ghost w-full"
-                  onClick={async () => {
-                    const req = await api("/api/waiting-room/request", {
-                      body: { room: roomParam, batchId, name: guestName || "Guest" },
-                    });
-                    if (req.ok) {
-                      setWaiting({
-                        reqId: req.data.reqId,
-                        guestId: req.data.guestId,
-                        room: roomParam,
-                      });
-                      setPhase("waiting");
-                    }
-                  }}
-                >
-                  Ask to listen
-                </button>
-              </div>
-            </>
-          )}
-        </>
-      )}
 
       {(phase === "error" || phase === "blocked") && (
         <p className="text-sm text-rose-400">{message}</p>

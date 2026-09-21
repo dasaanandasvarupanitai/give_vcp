@@ -51,7 +51,7 @@ export async function POST(req: Request) {
           .collection(COL.waitingRoom)
           .where("email", "==", identity)
           .where("room", "==", room)
-          .where("reason", "==", "camera_off")
+          .where("reason", "in", ["camera_off", "host_removed"])
           .limit(5)
           .get();
         const blocked = openTicket.docs.some((d) => {

@@ -6,9 +6,9 @@ import { drainRoomState, setFlags as setFlagsRedis, setSpotlight } from "@/lib/r
 import { dropRoster } from "@/lib/roster-cache";
 import { setStaff } from "@/lib/room-state";
 import { wrPublish } from "@/lib/realtime";
-import { createSession, indexSession } from "@/lib/room-sessions";
+import { createSession, indexSession, revokeRoomSession } from "@/lib/room-sessions";
 import { TrackType } from "livekit-server-sdk";
-import { breakoutRoom, COL, type RoomDoc } from "@/lib/types";
+import { breakoutRoom, COL, type RoomDoc, type WaitingRoomDoc } from "@/lib/types";
 
 /**
  * POST /api/controls { action, room, target?, payload? }  — STAFF ONLY.
@@ -90,6 +90,40 @@ export async function POST(req: Request) {
 
     case "kick": {
       if (!target) return NextResponse.json({ error: "target_required" }, { status: 400 });
+      // Removal has TEETH: re-entry = fresh knock + fresh host admit.
+      // 1) every open ticket for this person in this room becomes
+      //    denied/host_removed (kills the admitted-resume + re-mint path),
+      // 2) their server session is revoked (refresh cannot walk back in),
+      // 3) removed from the media room; the webhook bounces held-JWT rejoins.
+      const open = await db
+        .collection(COL.waitingRoom)
+        .where("email", "==", target)
+        .where("room", "==", room)
+        .get()
+        .catch(() => null);
+      const live = open?.docs.filter((d) => {
+        const st = (d.data() as WaitingRoomDoc).status;
+        return st === "admitted" || st === "waiting";
+      }) || [];
+      if (live.length) {
+        const b = db.batch();
+        live.forEach((d) => b.update(d.ref, { status: "denied", reason: "host_removed" }));
+        await b.commit().catch(() => {});
+      } else {
+        // No ticket existed (enrolled student) — create the block fresh.
+        await db.collection(COL.waitingRoom).add({
+          type: "guest",
+          email: target,
+          name: target,
+          batchId: roomData?.batchId || "",
+          room,
+          reason: "host_removed",
+          status: "denied",
+          requestedAt: Date.now(),
+        });
+      }
+      console.log(`[kick] ${target} removed from ${room} by ${user.email} — re-entry requires fresh admit`);
+      await revokeRoomSession(room, target).catch(() => {});
       await svc.removeParticipant(room, target);
       return NextResponse.json({ ok: true });
     }

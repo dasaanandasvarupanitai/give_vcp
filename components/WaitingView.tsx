@@ -14,14 +14,19 @@ export default function WaitingView({
   reqId,
   guestId,
   room,
+  onReknock,
 }: {
   reqId: string;
   guestId?: string;
   room: string;
+  /** Join page passes this so a denied guest can knock again without
+   * re-opening the link. The in-class camera-kick overlay does not. */
+  onReknock?: () => void;
 }) {
   const [note, setNote] = useState("Waiting for the host to admit you…");
   const [ended, setEnded] = useState<{ batchId: string; type: string } | null>(null);
   const [isStudentTicket, setIsStudentTicket] = useState(false);
+  const [dead, setDead] = useState<"" | "denied" | "not_found">("");
   const done = useRef(false);
   const tickRef = useRef<() => void>(() => {});
 
@@ -56,13 +61,16 @@ export default function WaitingView({
           }
         } else if (data.status === "waiting") {
           setIsStudentTicket((data.type || "guest") !== "guest" || data.reason === "camera_off");
+          setDead("");
         } else if (data.status === "ended") {
           done.current = true;
           setEnded({ batchId: data.batchId || "", type: data.type || "guest" });
         } else if (data.status === "denied") {
-          setNote("The host denied your request. You can close this page.");
+          setDead("denied");
+          setNote("The host denied your request.");
         } else if (data.status === "not_found") {
-          setNote("This waiting request no longer exists. Please rejoin.");
+          setDead("not_found");
+          setNote("This waiting request no longer exists.");
         }
       } catch {
         /* keep waiting */
@@ -106,7 +114,12 @@ export default function WaitingView({
       <div className="mx-auto h-10 w-10 animate-pulse rounded-full bg-indigo-600" />
       <h2 className="mb-1 text-lg font-semibold">Waiting Room</h2>
       <p className="text-sm text-slate-400">{note}</p>
-      {isStudentTicket && reqId && <CameraArmer reqId={reqId} />}
+      {isStudentTicket && reqId && !dead && <CameraArmer reqId={reqId} />}
+      {dead && onReknock && (
+        <button className="btn-ghost mt-2" onClick={onReknock}>
+          Ask again
+        </button>
+      )}
     </div>
   );
 }

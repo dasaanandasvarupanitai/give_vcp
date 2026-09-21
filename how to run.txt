@@ -12,3 +12,11 @@ sudo docker compose logs -f app
 
 Free leftover storage after a rebuild:
 docker image prune -f
+Free leftover storage after a rebuild (IMPORTANT - do this or the disk fills):
+docker builder prune -f
+docker image prune -f
+
+If C: is still full: the WSL disk (ext4.vhdx) keeps its size even after pruning.
+wsl --shutdown  (then as admin, in PowerShell):
+diskpart /s compact-script   (select vdisk + compact vdisk - ask ZCode for the script)
+Then start again: sudo docker compose up -d

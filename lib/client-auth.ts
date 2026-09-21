@@ -33,31 +33,46 @@ export async function idToken(): Promise<string | null> {
 }
 
 /** API fetch with the Firebase ID token attached. Never throws — network
- * failures come back as { ok: false, status: 0, data: { error } }. */
+ * * failures come back as { ok: false, status: 0, data: { error } }.
+ * On 401 it force-refreshes the ID token once and retries — a sleeping or
+ * long-lived tab can hold a stale token that the server correctly rejects. */
 export async function api(
   path: string,
   options: { method?: string; body?: unknown } = {}
 ): Promise<{ ok: boolean; status: number; data: any }> {
   const auth = getAuth(getFirebaseApp());
-  const user = auth.currentUser;
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  try {
-    if (user) headers.Authorization = `Bearer ${await user.getIdToken()}`;
-    const res = await fetch(path, {
-      method: options.method || "POST",
-      headers,
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-    });
-    let data: any = null;
-    try {
-      data = await res.json();
-    } catch {
-      /* non-JSON */
+  const doFetch = async (forceRefresh: boolean): Promise<Response | null> => {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    const user = auth.currentUser;
+    if (user) {
+      try {
+        headers.Authorization = `Bearer ${await user.getIdToken(forceRefresh)}`;
+      } catch {
+        /* signed out mid-call — send without a token */
+      }
     }
-    return { ok: res.ok, status: res.status, data };
-  } catch (err: any) {
-    return { ok: false, status: 0, data: { error: err?.message || "network_error" } };
+    try {
+      return await fetch(path, {
+        method: options.method || "POST",
+        headers,
+        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      });
+    } catch {
+      return null;
+    }
+  };
+  let res = await doFetch(false);
+  if (res && res.status === 401 && auth.currentUser) {
+    res = await doFetch(true);
   }
+  if (!res) return { ok: false, status: 0, data: { error: "network_error" } };
+  let data: any = null;
+  try {
+    data = await res.json();
+  } catch {
+    /* non-JSON */
+  }
+  return { ok: res.ok, status: res.status, data };
 }
 
 /**

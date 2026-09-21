@@ -97,6 +97,23 @@ export async function enforceCameraRule(): Promise<{
         status: "waiting",
         requestedAt: now,
       });
+      // End older ADMITTED readmission tickets for this person — a saved
+      // ticket id must never work as a re-entry pass after a fresh kick.
+      // (Entry after a kick = camera-on auto-readmit or a NEW host admit.)
+      const oldAdm = await adminDb()
+        .collection(COL.waitingRoom)
+        .where("email", "==", identity)
+        .where("room", "==", room)
+        .where("reason", "==", "camera_off")
+        .where("status", "==", "admitted")
+        .get()
+        .catch(() => null);
+      if (oldAdm && !oldAdm.empty) {
+        const b = adminDb().batch();
+        oldAdm.docs.forEach((d) => b.update(d.ref, { status: "ended" }));
+        await b.commit().catch(() => {});
+        console.log(`[cron] ended ${oldAdm.size} stale admitted ticket(s) for ${identity}`);
+      }
       await sendToRoom(room, { t: "camera_kick", reqId: ticket.id, room }, [identity]).catch(() => {});
       // Revoke the server-side room session — a hard refresh cannot walk the
       // student back in with a stored pass.
