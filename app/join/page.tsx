@@ -62,7 +62,11 @@ function JoinInner() {
       if (res.status === 403 && res.data.error === "awaiting_readmission") {
         setWaiting({ reqId: res.data.reqId, room });
         setPhase("waiting");
-        setMessage("You were removed for keeping your camera off. The host can readmit you.");
+        setMessage(
+          res.data.kickReason === "host_removed"
+            ? 'The host removed you from this class. Press "Ask again" to request re-entry.'
+            : "You were removed for keeping your camera off. Turn it on to return, or wait for the host to readmit you."
+        );
         return true;
       }
       if (res.status === 409) {

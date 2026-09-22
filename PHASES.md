@@ -164,21 +164,39 @@ Do not touch these without re-testing them after any change near them:
       (`diag-state.mjs` = Rooms/WaitingRoom/LiveSessions dump).
 - [x] `how to run.txt` = user's run sheet (up/down/build/logs/prune).
 
-### Phase 1 — Two-account functional test (DONE, one re-test round pending)
-Everything in section 2 was found and fixed during these rounds. Remaining
-re-test after the Bug 1 + Bug 2 fixes (deployed 2026-09-20, marker-verified):
-- [ ] Valid student opens the link WITHOUT `?batch=` (raw /join?room= link) →
+### Phase 1 — Two-account functional test (DONE — user-verified 2026-09-21)
+Everything in section 2 was found and fixed during these rounds. User
+re-tested 2026-09-21 and confirmed the whole matrix ("everything is
+perfectly working"):
+- [x] Valid student opens the link WITHOUT `?batch=` (raw /join?room= link) →
       enters directly, does NOT appear in the host's waiting list.
-- [ ] Guest: fresh knock → Admit → enters; then re-opens the SAME link →
+- [x] Guest: fresh knock → Admit → enters; then re-opens the SAME link →
       enters again immediately (no second Admit needed).
-- [ ] Co-host can see the Waiting tab list and Admit/Deny from it.
-- [ ] Guest denied → "Ask again" button → new knock appears in host list.
-- [ ] Kicked student: 100 refreshes → waiting room; new browser → waiting
+- [x] Co-host can see the Waiting tab list and Admit/Deny from it.
+- [x] Guest denied → "Ask again" button → new knock appears in host list.
+- [x] Kicked student: 100 refreshes → waiting room; new browser → waiting
       room; camera on → auto-entry muted.
-- [ ] Deny → locked out of THIS class until host admits (fresh class clears).
-- [ ] Recording: MP3 visible in /admin, plays, downloads, deletes.
-- [ ] Co-host promote mid-class (mic becomes available).
-- [ ] Reports page renders per-student times from LiveSessions/ClassArchive.
+- [x] Deny → locked out of THIS class until host admits (fresh class clears).
+- [x] Recording: MP3 visible in /admin, plays, downloads, deletes.
+- [x] Co-host promote mid-class (mic becomes available).
+- [ ] Reports page (REBUILT 2026-09-21, deployed + marker-verified, user
+      test pending): /reports = batch picker → class list (ended + LIVE) →
+      STUDENT-ONLY table (roster rows; host/co-host/guest/bot never listed).
+      Columns: Attendance (Present/Absent), Joined, Left (or "still in"),
+      Video OFF count, Video ON total, ON % of class, ON % of own time,
+      Kicked (5-min rule), Rejoins. Data: cron samples every student's
+      camera once a minute into Redis `camstats:<room>` (±1 min accuracy,
+      gap >5min counts nothing); end_class drains camStats + exact webhook
+      join/leave rows into ClassArchive (always written now, chat or not);
+      Rooms.endedAt stamps class length. Stats begin with classes run on/
+      after 2026-09-21 — old classes have no camera data by design.
+- [ ] Re-test the 2026-09-21 fixes (deployed + marker-verified, not yet
+      live-tested): localhost:3000 = 307 → /admin (landing page deleted,
+      HomeBanner/HomeRedirect removed; only sign-in left = Google button on
+      /admin for a browser with no session); kicked student "Ask again" →
+      new knock in the host Waiting tab ("Students — readmission") → Admit →
+      back in as STUDENT (camera rule re-applies; CameraArmer only for
+      camera_off kicks, host_removed waits for a human admit).
 
 ### Phase 2 — Hardening & security (PARTLY DONE)
 Done:

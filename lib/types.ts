@@ -67,6 +67,7 @@ export interface RoomDoc {
   hostEmail: string;
   isLive: boolean;
   createdAt: number;
+  endedAt?: number; // stamped at end_class — class length = endedAt - createdAt
   pinned_speakers: string[]; // max 2 identities, forced spotlight on every student UI
   subhosts: string[]; // identities promoted to sub-host
   guests: string[]; // identities marked guest — exempt from the camera rule

@@ -3,6 +3,7 @@ import { adminDb, isHost } from "@/lib/firebase-admin";
 import { requireUser } from "@/lib/api-auth";
 import { createToken, egressClient, roomService, sendToRoom } from "@/lib/livekit";
 import { drainRoomState, setFlags as setFlagsRedis, setSpotlight } from "@/lib/room-state";
+import { drainCamStats } from "@/lib/cam-stats";
 import { dropRoster } from "@/lib/roster-cache";
 import { setStaff } from "@/lib/room-state";
 import { wrPublish } from "@/lib/realtime";
@@ -234,28 +235,64 @@ export async function POST(req: Request) {
         await roomDoc.ref.set({ recording: { active: false } }, { merge: true });
         await sendToRoom(room, { t: "recording", active: false, detail: "Recording saved — class ended" });
       }
-      // Archive the server-side chat transcript (Redis) — ONE Firestore write,
-      // then wipe the room's ephemeral state.
+      // Archive the room's ephemeral state into ONE Firestore doc: chat
+      // transcript (Redis), camera accounting (Redis, cron-sampled), and the
+      // exact webhook join/leave rows (LiveSessions). Always written — a
+      // chat-less class still needs its attendance report.
       const chatLog = await drainRoomState(room).catch(() => [] as unknown[]);
+      const camStats = await drainCamStats(room).catch(() => ({}) as Record<string, unknown>);
+      const sessSnap = await db
+        .collection(COL.liveSessions)
+        .where("room", "==", room)
+        .get()
+        .catch(() => null);
+      const sessions: Record<string, unknown> = {};
+      (sessSnap?.docs || []).forEach((d) => {
+        const s = d.data() as {
+          identity?: string;
+          name?: string;
+          role?: string;
+          first_join_time?: number;
+          join_time?: number;
+          leave_time?: number | null;
+          active_session?: boolean;
+          rejoin_count?: number;
+          camera_violations?: number;
+        };
+        if (!s.identity) return;
+        sessions[s.identity] = {
+          identity: s.identity,
+          name: s.name || s.identity,
+          role: s.role || "",
+          firstJoin: s.first_join_time || s.join_time || 0,
+          lastLeave: s.leave_time || Date.now(),
+          stillIn: s.active_session === true,
+          rejoins: s.rejoin_count || 0,
+          kicks: s.camera_violations || 0,
+        };
+      });
       void dropRoster(roomData?.batchId || "");
-      if (chatLog.length) {
-        await db
-          .collection("ClassArchive")
-          .doc(room)
-          .set(
-            {
-              room,
-              batchId: roomData?.batchId || "",
-              archivedBy: user.email,
-              endedAt: Date.now(),
-              messageCount: chatLog.length,
-              chat: chatLog,
-            },
-            { merge: true }
-          )
-          .catch(() => {});
-        console.log(`[end_class] archived ${chatLog.length} chat messages for ${room}`);
-      }
+      await db
+        .collection("ClassArchive")
+        .doc(room)
+        .set(
+          {
+            room,
+            batchId: roomData?.batchId || "",
+            archivedBy: user.email,
+            startedAt: roomData?.createdAt || 0,
+            endedAt: Date.now(),
+            messageCount: chatLog.length,
+            chat: chatLog,
+            camStats,
+            sessions,
+          },
+          { merge: true }
+        )
+        .catch(() => {});
+      console.log(
+        `[end_class] archived ${room}: ${chatLog.length} chat, ${Object.keys(camStats).length} camera rows, ${Object.keys(sessions).length} sessions`
+      );
       await roomDoc.ref.set({ isLive: false, endedAt: Date.now() }, { merge: true });
       // Release every waiting ticket (guests + camera-kicked students) —
       // nobody stays stranded on a waiting screen after the class ends.

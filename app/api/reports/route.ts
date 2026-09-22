@@ -1,13 +1,42 @@
 import { NextResponse } from "next/server";
 import { adminDb, isHost } from "@/lib/firebase-admin";
 import { requireUser } from "@/lib/api-auth";
-import { COL, type LiveSessionDoc } from "@/lib/types";
+import { readCamStats, type CamStat } from "@/lib/cam-stats";
+import { getRoster } from "@/lib/roster-cache";
+import { COL, type RoomDoc } from "@/lib/types";
 
 /**
- * GET /api/reports?batch=BatchA[&room=...]
- * Host only. Server-side aggregation over LiveSessions — students never
- * query proctoring data themselves.
+ * GET /api/reports?batch=BatchA        → list of classes for the batch
+ * GET /api/reports?room=<roomName>     → one class report (students only)
+ *
+ * Host-only. STUDENTS ONLY in every row: the batch roster is the row list —
+ * host, co-hosts, guests and the recording bot are never reported. The
+ * camera cron exempts exactly those people, so its accounting only ever
+ * contains roster students anyway.
+ *
+ * Accuracy: camera numbers are sampled by the cron once a minute (±1 min).
+ * Join/leave times are exact — they come from LiveKit participant webhooks.
  */
+
+interface SessRow {
+  identity: string;
+  name: string;
+  role: string;
+  firstJoin: number;
+  lastLeave: number;
+  stillIn: boolean;
+  rejoins: number;
+  kicks: number;
+}
+
+interface ArchiveDoc {
+  batchId?: string;
+  startedAt?: number;
+  endedAt?: number;
+  camStats?: Record<string, CamStat>;
+  sessions?: Record<string, SessRow>;
+}
+
 export async function GET(req: Request) {
   const user = await requireUser(req);
   if (!user) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
@@ -18,73 +47,170 @@ export async function GET(req: Request) {
   const url = new URL(req.url);
   const batchId = (url.searchParams.get("batch") || "").trim();
   const room = (url.searchParams.get("room") || "").trim();
+  if (!batchId && !room) return NextResponse.json({ error: "batch_or_room_required" }, { status: 400 });
+  const db = adminDb();
 
-  let query = adminDb().collection(COL.liveSessions) as FirebaseFirestore.Query;
-  if (room) query = query.where("room", "==", room);
-  else if (batchId) query = query.where("batchId", "==", batchId);
-  else return NextResponse.json({ error: "batch_or_room_required" }, { status: 400 });
+  /* ---------- mode 1: class list for a batch ---------- */
+  if (batchId && !room) {
+    const roster = await getRoster(batchId);
+    const rosterSet = new Set(roster.map((s) => (s.email || "").toLowerCase()));
 
-  const snap = await query.get();
-
-  interface Aggregate {
-    identity: string;
-    name: string;
-    sessions: number;
-    total_online_ms: number;
-    camera_on_ms: number;
-    camera_off_ms: number;
-    rejoin_count: number;
-    camera_violations: number;
-    entries: Array<{
+    const classes: Array<{
       room: string;
-      join_time: number | null;
-      leave_time: number | null;
-      active_session: boolean;
-      first_join_time: number | null;
-    }>;
-  }
-  const byIdentity = new Map<string, Aggregate>();
+      startedAt: number;
+      endedAt: number | null;
+      lengthMs: number;
+      present: number;
+      rosterSize: number;
+      live: boolean;
+    }> = [];
 
-  for (const doc of snap.docs) {
-    const s = doc.data() as LiveSessionDoc;
-    let agg = byIdentity.get(s.identity);
-    if (!agg) {
-      agg = {
+    const archSnap = await db
+      .collection("ClassArchive")
+      .where("batchId", "==", batchId)
+      .get()
+      .catch(() => null);
+    (archSnap?.docs || []).forEach((d) => {
+      const a = d.data() as ArchiveDoc;
+      const startedAt = a.startedAt || 0;
+      const endedAt = a.endedAt || 0;
+      const identities = new Set(
+        [...Object.keys(a.camStats || {}), ...Object.keys(a.sessions || {})].map((i) => i.toLowerCase())
+      );
+      classes.push({
+        room: d.id,
+        startedAt,
+        endedAt,
+        lengthMs: Math.max(0, endedAt - startedAt),
+        present: [...identities].filter((i) => rosterSet.has(i)).length,
+        rosterSize: roster.length,
+        live: false,
+      });
+    });
+
+    // Classes running right now (report of a live class = current numbers).
+    const liveSnap = await db
+      .collection(COL.rooms)
+      .where("batchId", "==", batchId)
+      .where("isLive", "==", true)
+      .get()
+      .catch(() => null);
+    const archived = new Set(classes.map((c) => c.room));
+    const now = Date.now();
+    (liveSnap?.docs || []).forEach((d) => {
+      if (archived.has(d.id)) return;
+      const r = d.data() as RoomDoc;
+      const startedAt = r.createdAt || 0;
+      classes.push({
+        room: d.id,
+        startedAt,
+        endedAt: null,
+        lengthMs: Math.max(0, now - startedAt),
+        present: -1, // counted on open — live numbers move every minute
+        rosterSize: roster.length,
+        live: true,
+      });
+    });
+
+    classes.sort((a, b) => (b.endedAt || Date.now()) - (a.endedAt || Date.now()));
+    console.log(`[reports] batch=${batchId} classes=${classes.length} roster=${roster.length}`);
+    return NextResponse.json({ batchId, rosterSize: roster.length, classes });
+  }
+
+  /* ---------- mode 2: one class report ---------- */
+  const roomDoc = await db.collection(COL.rooms).doc(room).get().catch(() => null);
+  const roomData = roomDoc?.exists ? (roomDoc.data() as RoomDoc) : null;
+  const archDoc = await db.collection("ClassArchive").doc(room).get().catch(() => null);
+  const arch = archDoc?.exists ? (archDoc.data() as ArchiveDoc) : null;
+  if (!roomData && !arch) return NextResponse.json({ error: "not_found" }, { status: 404 });
+
+  const effBatch = arch?.batchId || roomData?.batchId || "";
+  const now = Date.now();
+  const startedAt = arch?.startedAt || roomData?.createdAt || 0;
+  const endedAt = arch?.endedAt || roomData?.endedAt || null;
+  const live = !endedAt && roomData?.isLive === true;
+
+  let camStats: Record<string, CamStat> = arch?.camStats || {};
+  let sessions: Record<string, SessRow> = arch?.sessions || {};
+  if (!arch) {
+    // Live (or never archived) class: current Redis accounting + webhook rows.
+    camStats = await readCamStats(room);
+    const sessSnap = await db
+      .collection(COL.liveSessions)
+      .where("room", "==", room)
+      .get()
+      .catch(() => null);
+    (sessSnap?.docs || []).forEach((d) => {
+      const s = d.data() as {
+        identity?: string;
+        name?: string;
+        role?: string;
+        first_join_time?: number;
+        join_time?: number;
+        leave_time?: number | null;
+        active_session?: boolean;
+        rejoin_count?: number;
+        camera_violations?: number;
+      };
+      if (!s.identity) return;
+      sessions[s.identity] = {
         identity: s.identity,
         name: s.name || s.identity,
-        sessions: 0,
-        total_online_ms: 0,
-        camera_on_ms: 0,
-        camera_off_ms: 0,
-        rejoin_count: 0,
-        camera_violations: 0,
-        entries: [],
+        role: s.role || "",
+        firstJoin: s.first_join_time || s.join_time || 0,
+        lastLeave: s.leave_time || now,
+        stillIn: s.active_session === true,
+        rejoins: s.rejoin_count || 0,
+        kicks: s.camera_violations || 0,
       };
-      byIdentity.set(s.identity, agg);
-    }
-    const end = s.leave_time || (s.active_session ? Date.now() : s.join_time || 0);
-    const online = Math.max(0, end - (s.join_time || s.first_join_time || end));
-    agg.sessions += 1;
-    agg.total_online_ms += online;
-    // camera_on_ms: remainder of online time minus tracked off durations
-    const offOpen = s.camera_off_start ? Math.max(0, Date.now() - s.camera_off_start) : 0;
-    agg.camera_off_ms += (s.camera_off_ms || 0) + offOpen;
-    agg.camera_on_ms += Math.max(0, online - ((s.camera_off_ms || 0) + offOpen));
-    agg.rejoin_count += s.rejoin_count || 0;
-    agg.camera_violations += s.camera_violations || 0;
-    agg.entries.push({
-      room: s.room,
-      join_time: s.first_join_time || s.join_time || null,
-      leave_time: s.leave_time || null,
-      active_session: !!s.active_session,
-      first_join_time: s.first_join_time || null,
     });
   }
 
+  const lengthMs = Math.max(0, (endedAt || now) - startedAt);
+  const roster = await getRoster(effBatch);
+
+  const students = roster.map((s) => {
+    const email = (s.email || "").toLowerCase();
+    const cam = camStats[email];
+    const sess = sessions[email];
+    const present = !!(cam || sess);
+    const onMs = Math.max(0, cam?.onMs || 0);
+    const offMs = Math.max(0, cam?.offMs || 0);
+    const observedMs = onMs + offMs; // minutes the cron actually saw them in class
+    const onlineMs = observedMs || (sess ? Math.max(0, (sess.lastLeave || now) - (sess.firstJoin || startedAt)) : 0);
+    return {
+      email,
+      name: s.name || sess?.name || email,
+      present,
+      firstJoin: sess?.firstJoin || cam?.firstSeen || 0,
+      lastLeave: sess ? (sess.stillIn ? 0 : sess.lastLeave) : cam?.lastSeen || 0, // 0 = still inside
+      rejoins: sess?.rejoins || 0,
+      offs: cam?.offs || 0,
+      onMs,
+      offMs,
+      onlineMs,
+      onPctOfClass: lengthMs ? Math.min(100, Math.round((onMs / lengthMs) * 100)) : 0,
+      onPctOfOwn: onlineMs ? Math.min(100, Math.round((onMs / onlineMs) * 100)) : 0,
+      kicks: Math.max(cam?.kicks || 0, sess?.kicks || 0),
+    };
+  });
+
+  students.sort((a, b) => {
+    if (a.present !== b.present) return a.present ? -1 : 1; // absent last
+    return (a.firstJoin || Infinity) - (b.firstJoin || Infinity);
+  });
+
+  console.log(
+    `[reports] room=${room} students=${students.length} present=${students.filter((x) => x.present).length} live=${live}`
+  );
   return NextResponse.json({
-    batchId,
     room,
-    generatedAt: Date.now(),
-    students: [...byIdentity.values()].sort((a, b) => b.total_online_ms - a.total_online_ms),
+    batchId: effBatch,
+    startedAt,
+    endedAt,
+    lengthMs,
+    live,
+    rosterSize: roster.length,
+    students,
   });
 }

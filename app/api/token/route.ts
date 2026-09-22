@@ -55,9 +55,10 @@ function kickBlockActive(d: { status?: string }) {
     .get();
   const blockedTicket = pending.docs.find((d) => kickBlockActive(d.data() as { status?: string }));
   if (blockedTicket) {
-    console.log(`[token] reject ${user.email}: awaiting_readmission`);
+    const kd = blockedTicket.data() as { status?: string; reason?: string };
+    console.log(`[token] reject ${user.email}: awaiting_readmission (${kd.reason || "?"})`);
     return NextResponse.json(
-      { error: "awaiting_readmission", reqId: blockedTicket.id },
+      { error: "awaiting_readmission", reqId: blockedTicket.id, kickReason: kd.reason || "camera_off" },
       { status: 403 }
     );
   }

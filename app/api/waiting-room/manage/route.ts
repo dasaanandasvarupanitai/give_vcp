@@ -77,8 +77,10 @@ export async function POST(req: Request) {
     // admit
     const identity = data.email || data.guestId || `guest_${body.reqId}`;
     // Guests are real participants now: same mic/camera/chat abilities as
-    // students, but exempt from the camera rule (role "guest").
-    const role: "student" | "guest" = data.reason === "camera_off" ? "student" : "guest";
+    // students, but exempt from the camera rule (role "guest"). A re-knocked
+    // STUDENT (type "student") re-enters as a student — camera rule included.
+    const role: "student" | "guest" =
+      data.type === "student" || data.reason === "camera_off" ? "student" : "guest";
     const token = await createToken({
       identity,
       name: data.name || identity,

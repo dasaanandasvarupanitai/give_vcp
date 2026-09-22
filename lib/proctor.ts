@@ -2,6 +2,7 @@ import { adminDb } from "./firebase-admin";
 import { roomService, sendToRoom } from "./livekit";
 import { TrackSource, type ParticipantInfo } from "livekit-server-sdk";
 import { revokeRoomSession } from "./room-sessions";
+import { camKick, camTick } from "./cam-stats";
 import { notifyWaitingRoomChange } from "./waiting-room-events";
 import { COL, FIVE_MIN_MS, type RoomDoc } from "./types";
 
@@ -73,6 +74,10 @@ export async function enforceCameraRule(): Promise<{
       const cameraOff = !cam || cam.muted === true;
       const key = `${room}__${identity}`;
 
+      // Reports accounting: one sample per student per minute into Redis
+      // (survives app restarts — unlike the in-process kick timer below).
+      await camTick(room, identity, !cameraOff, now);
+
       if (!cameraOff) {
         camState.delete(key);
         continue;
@@ -124,6 +129,7 @@ export async function enforceCameraRule(): Promise<{
         // already gone — still record the violation
       }
       camState.delete(key);
+      await camKick(room, identity);
       const ref = adminDb().collection(COL.liveSessions).doc(`${room}__${identity}`);
       const snap = await ref.get().catch(() => null);
       if (snap && snap.exists) {

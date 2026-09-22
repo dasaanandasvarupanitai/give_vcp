@@ -104,7 +104,9 @@ export default function HostPanel({
             <p className="px-3 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">
               Students — readmission ({students.length})
             </p>
-            {students.map((w) => row(w, "Kicked — camera was off"))}
+            {students.map((w) =>
+              row(w, w.reason === "host_removed" ? "Removed by host — asked to return" : "Kicked — camera was off")
+            )}
           </>
         )}
         {guests.length > 0 && (

@@ -60,7 +60,9 @@ export default function WaitingView({
             window.location.href = `/room/${target}?authtoken=1`;
           }
         } else if (data.status === "waiting") {
-          setIsStudentTicket((data.type || "guest") !== "guest" || data.reason === "camera_off");
+          // Camera auto-return exists ONLY for camera-off kicks — a
+          // host_removed ticket must wait for a fresh host admit.
+          setIsStudentTicket(data.reason === "camera_off");
           setDead("");
         } else if (data.status === "ended") {
           done.current = true;

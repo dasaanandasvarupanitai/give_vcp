@@ -73,7 +73,7 @@ export async function POST(req: Request) {
       console.log(`[wr] resume admitted ${email} ticket=${newest.id}`);
       return NextResponse.json({
         reqId: newest.id,
-        type: d.reason === "camera_off" ? "student" : "guest",
+        type: d.type || (d.reason === "camera_off" ? "student" : "guest"),
         resumed: true,
       });
     }
