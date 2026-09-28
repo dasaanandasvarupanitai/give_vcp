@@ -20,6 +20,8 @@ export interface CamStat {
   lastSeen: number;
   lastCam: "on" | "off";
   lastTs: number;
+  kickedAt?: number; // currently kicked-out since (unset = not kicked)
+  kickedMs?: number; // total time spent kicked out of this class
 }
 
 const GAP_MS = 5 * 60 * 1000; // cron ticks are 60s — anything past this is unobserved
@@ -83,7 +85,39 @@ export async function camKick(room: string, identity: string): Promise<void> {
   }
   if (!st) st = fresh(false, now); // kick without a prior tick (race) — still record it
   st.kicks += 1;
+  st.kickedAt = now; // kicked-out clock starts; settleKick() stops it on return
   st.lastSeen = now;
+  await r
+    .multi()
+    .hset(key(room), identity, JSON.stringify(st))
+    .expire(key(room), TTL_SECONDS)
+    .exec()
+    .catch(() => {});
+}
+
+/** One student's stat row (or null). */
+export async function getCamStat(room: string, identity: string): Promise<CamStat | null> {
+  const raw = await roomRedis()
+    .hget(key(room), identity)
+    .catch(() => null);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as CamStat;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The student is back (camera on, or class ended) — close the kicked-out
+ * clock. No-op when they were not kicked.
+ */
+export async function settleKick(room: string, identity: string, now = Date.now()): Promise<void> {
+  const st = await getCamStat(room, identity);
+  if (!st?.kickedAt) return;
+  st.kickedMs = (st.kickedMs || 0) + Math.max(0, now - st.kickedAt);
+  st.kickedAt = 0;
+  const r = roomRedis();
   await r
     .multi()
     .hset(key(room), identity, JSON.stringify(st))
@@ -113,4 +147,9 @@ export async function drainCamStats(room: string): Promise<Record<string, CamSta
     await roomRedis().del(key(room)).catch(() => {});
   }
   return stats;
+}
+
+/** Wipe the hash — call only after the archive write succeeded. */
+export async function wipeCamStats(room: string): Promise<void> {
+  await roomRedis().del(key(room)).catch(() => {});
 }

@@ -34,6 +34,14 @@ export async function GET(req: Request) {
     getRoomState(room),
     adminDb().collection(COL.rooms).doc(room).get().catch(() => null),
   ]);
-  const recording = !!(rd && rd.exists && (rd.data() as RoomDoc).recording?.active);
-  return NextResponse.json({ ...state, recording });
+  const roomData = rd && rd.exists ? (rd.data() as RoomDoc) : null;
+  const recording = !!roomData?.recording?.active;
+  const streaming = roomData?.liveStream?.active === true;
+  // Never hand out other people's private messages with the join snapshot.
+  const chat = Array.isArray((state as { chat?: unknown[] }).chat)
+    ? ((state as { chat: Array<{ to?: string; from?: string }> }).chat).filter(
+        (m) => !m.to || m.to === "*" || m.to === user.email || m.from === user.email
+      )
+    : (state as { chat?: unknown[] }).chat;
+  return NextResponse.json({ ...state, chat, recording, streaming });
 }

@@ -4,6 +4,8 @@ import { requireUser } from "@/lib/api-auth";
 import { createToken, roomService } from "@/lib/livekit";
 import { findUserByEmail, getBatchById } from "@/lib/portal";
 import { isEnrolledCached } from "@/lib/roster-cache";
+import { rateLimit } from "@/lib/rate-limit";
+import { roomRedis } from "@/lib/room-state";
 import { COL, type RoomDoc } from "@/lib/types";
 import { createSession, indexSession, SESSION_COOKIE } from "@/lib/room-sessions";
 
@@ -32,6 +34,12 @@ export async function POST(req: Request) {
   }
   const room = (body.room || "").trim();
   if (!room) return NextResponse.json({ error: "room_required" }, { status: 400 });
+
+  // Flood guard: 12 token mints / min per email (refresh storms, scripted
+  // probing). Fail-open by design.
+  if (!(await rateLimit(`token:${user.email}`, 12, 60))) {
+    return NextResponse.json({ error: "rate_limited" }, { status: 429 });
+  }
 
   const db = adminDb();
   const host = await isHost(user.email, user.uid);
@@ -117,6 +125,30 @@ function kickBlockActive(d: { status?: string }) {
   // One email, one device. Hosts/co-hosts are exempt — they legitimately
   // manage the class from more than one surface.
   if (!host) {
+    // Atomic mutex around the check-then-act below: two simultaneous POSTs
+    // would otherwise BOTH see a free slot and both mint. 10s covers the
+    // check+set window; fail-open if Redis is down.
+    let lock = null as string | null;
+    try {
+      lock = (await roomRedis().set(`devlock:${user.email}`, room, "EX", 10, "NX")) === "OK"
+        ? `devlock:${user.email}`
+        : null;
+    } catch {
+      lock = null;
+    }
+    if (!lock) {
+      try {
+        const holder = await roomRedis().get(`devlock:${user.email}`);
+        if (holder && holder !== room) {
+          return NextResponse.json(
+            { error: "device_limit", detail: "This account is already joining a class on another device." },
+            { status: 409 }
+          );
+        }
+      } catch {
+        /* Redis down — proceed without the lock */
+      }
+    }
     const activeRef = db.collection(COL.activeSessions).doc(user.email);
     const active = await activeRef.get();
     if (active.exists) {
@@ -227,6 +259,9 @@ function kickBlockActive(d: { status?: string }) {
     },
   });
   await indexSession(room, user.email, sid);
+  // The device slot is now held by the Firestore doc + heartbeats — release
+  // the join mutex so a refresh 2s later isn't bounced.
+  await roomRedis().del(`devlock:${user.email}`).catch(() => {});
 
   // Room snapshot travels with the token — clients need zero Firestore
   // reads to initialize; live updates arrive over the data channel.
@@ -258,7 +293,7 @@ function kickBlockActive(d: { status?: string }) {
     sameSite: "lax",
     path: "/",
     ...(process.env.NEXT_PUBLIC_APP_URL?.startsWith("https") ? { secure: true } : {}),
-    maxAge: 6 * 60 * 60,
+    maxAge: 4 * 60 * 60,
   });
   return res;
 }

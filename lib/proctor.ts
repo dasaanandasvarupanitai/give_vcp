@@ -2,7 +2,8 @@ import { adminDb } from "./firebase-admin";
 import { roomService, sendToRoom } from "./livekit";
 import { TrackSource, type ParticipantInfo } from "livekit-server-sdk";
 import { revokeRoomSession } from "./room-sessions";
-import { camKick, camTick } from "./cam-stats";
+import { camKick, camTick, getCamStat, settleKick } from "./cam-stats";
+import { addKickBlock, isKickBlocked } from "./kick-block";
 import { notifyWaitingRoomChange } from "./waiting-room-events";
 import { COL, FIVE_MIN_MS, type RoomDoc } from "./types";
 
@@ -74,12 +75,29 @@ export async function enforceCameraRule(): Promise<{
       const cameraOff = !cam || cam.muted === true;
       const key = `${room}__${identity}`;
 
+      // Denylist enforcement: this person was kicked from THIS class and has
+      // now reappeared — a held JWT slipped past the webhook (missed event).
+      // Eject silently; their entry gates still show the correct screens.
+      if (await isKickBlocked(room, identity)) {
+        console.log(`[cron] denylist eject ${identity} from ${room} (held-JWT rejoin)`);
+        await revokeRoomSession(room, identity).catch(() => {});
+        try {
+          await roomService().removeParticipant(room, identity);
+        } catch {
+          /* already gone */
+        }
+        kicked.push(identity);
+        continue;
+      }
+
       // Reports accounting: one sample per student per minute into Redis
       // (survives app restarts — unlike the in-process kick timer below).
       await camTick(room, identity, !cameraOff, now);
 
       if (!cameraOff) {
         camState.delete(key);
+        // Back in class with the camera on — close the kicked-out clock.
+        await settleKick(room, identity, now);
         continue;
       }
       offNow.push(identity);
@@ -87,9 +105,18 @@ export async function enforceCameraRule(): Promise<{
       const st = camState.get(key);
       const since = st?.since ?? now;
       if (!st) camState.set(key, { since });
-      if (now - since < FIVE_MIN_MS) continue;
+      // Rule (a): after the FIRST camera kick there is no grace period — the
+      // next camera-off is an instant kick. First offense still gets 5 minutes.
+      let priorKicks = 0;
+      try {
+        priorKicks = (await getCamStat(room, identity))?.kicks || 0;
+      } catch {
+        /* Redis down — fall back to the 5-minute grace */
+      }
+      const due = priorKicks >= 1 || now - since >= FIVE_MIN_MS;
+      if (!due) continue;
 
-      // 5+ minutes camera-off — park in the Students waiting room and kick.
+      // Camera rule violated — park in the Students waiting room and kick.
       // Ticket FIRST, then tell the student's own client (so it can show the
       // waiting screen instead of dumping them home), then remove them.
       const ticket = await adminDb().collection(COL.waitingRoom).add({
@@ -130,6 +157,9 @@ export async function enforceCameraRule(): Promise<{
       }
       camState.delete(key);
       await camKick(room, identity);
+      // Denylist: if they sneak back in with the JWT the webhook never
+      // bounced, the next cron pass ejects them (see top of loop).
+      await addKickBlock(room, identity);
       const ref = adminDb().collection(COL.liveSessions).doc(`${room}__${identity}`);
       const snap = await ref.get().catch(() => null);
       if (snap && snap.exists) {

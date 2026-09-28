@@ -4,6 +4,7 @@ import { adminDb, isHost } from "@/lib/firebase-admin";
 import { requireUser } from "@/lib/api-auth";
 import { findUserByEmail } from "@/lib/portal";
 import { isEnrolledCached } from "@/lib/roster-cache";
+import { rateLimit } from "@/lib/rate-limit";
 import { notifyWaitingRoomChange } from "@/lib/waiting-room-events";
 import { COL, type WaitingRoomDoc } from "@/lib/types";
 
@@ -23,9 +24,24 @@ export async function POST(req: Request) {
   const room = (body.room || "").trim();
   if (!room) return NextResponse.json({ error: "room_required" }, { status: 400 });
 
+  // Flood guard: 5 knocks / min per identity (email, or IP for anonymous
+  // guests). Fail-open by design.
+  const ip = (req.headers.get("x-forwarded-for") || "").split(",")[0].trim() || "unknown";
+  if (!(await rateLimit(`knock:${user?.email || ip}`, 5, 60))) {
+    return NextResponse.json({ error: "rate_limited" }, { status: 429 });
+  }
+
   const name = (body.name || user?.name || "Guest").toString().slice(0, 60);
   const email = user?.email || "";
-  const guestId = email ? "" : `guest_${randomUUID().slice(0, 8)}`;
+  // Anonymous guests: reuse the ticket via a cookie so reloads don't flood
+  // the host's waiting list with fresh tickets (5/min/IP becomes ~1/visit).
+  const cookies = req.headers.get("cookie") || "";
+  const prevGuestId = cookies
+    .split(";")
+    .map((c) => c.trim())
+    .find((c) => c.startsWith("wr_guest="))
+    ?.slice(9);
+  const guestId = email ? "" : prevGuestId || `guest_${randomUUID().slice(0, 8)}`;
   const db = adminDb();
 
   // No knocking on dead classes — a ticket nobody can ever admit is a trap.
@@ -128,7 +144,47 @@ export async function POST(req: Request) {
     status: "waiting",
     requestedAt: Date.now(),
   };
+  // Returning guests with a live ticket: reuse instead of stacking duplicates.
+  if (!email && guestId) {
+    // Refreshed AFTER the host admitted them — resume the admitted ticket
+    // (the status route re-mints entry). Without this, a guest who reloads
+    // post-admit gets stuck knocking forever as a "new" guest.
+    const adm = await db
+      .collection(COL.waitingRoom)
+      .where("guestId", "==", guestId)
+      .where("room", "==", room)
+      .where("status", "==", "admitted")
+      .limit(5)
+      .get()
+      .catch(() => null);
+    if (adm && !adm.empty) {
+      const newest = adm.docs.reduce((a, b) =>
+        ((b.data() as WaitingRoomDoc).requestedAt || 0) > ((a.data() as WaitingRoomDoc).requestedAt || 0) ? b : a
+      );
+      console.log(`[wr] guest resume admitted ${guestId} ticket=${newest.id}`);
+      const res = NextResponse.json({ reqId: newest.id, type: "guest", guestId, resumed: true });
+      res.cookies.set("wr_guest", guestId, { httpOnly: true, sameSite: "lax", path: "/", maxAge: 24 * 60 * 60 });
+      return res;
+    }
+    const dup = await db
+      .collection(COL.waitingRoom)
+      .where("guestId", "==", guestId)
+      .where("room", "==", room)
+      .where("status", "==", "waiting")
+      .limit(1)
+      .get()
+      .catch(() => null);
+    if (dup && !dup.empty) {
+      const res = NextResponse.json({ reqId: dup.docs[0].id, type: "guest", guestId });
+      res.cookies.set("wr_guest", guestId, { httpOnly: true, sameSite: "lax", path: "/", maxAge: 24 * 60 * 60 });
+      return res;
+    }
+  }
   const ref = await db.collection(COL.waitingRoom).add(doc);
   notifyWaitingRoomChange(room); // instant push to the host's SSE stream
-  return NextResponse.json({ reqId: ref.id, type: doc.type, guestId });
+  const res = NextResponse.json({ reqId: ref.id, type: doc.type, guestId });
+  if (guestId) {
+    res.cookies.set("wr_guest", guestId, { httpOnly: true, sameSite: "lax", path: "/", maxAge: 24 * 60 * 60 });
+  }
+  return res;
 }

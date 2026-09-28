@@ -1,14 +1,16 @@
 import { NextResponse } from "next/server";
 import { isHost } from "@/lib/firebase-admin";
 import { requireUser } from "@/lib/api-auth";
-import { activeBatches, batchRoster, currentRoomForBatch } from "@/lib/portal";
+import { batchRoster, loadAdminSnapshot } from "@/lib/portal";
+import { kvWrap } from "@/lib/kv";
 import { COL } from "@/lib/types";
 import { adminDb } from "@/lib/firebase-admin";
 
 /**
  * Host-only view over the PORTAL's own data (single source of truth, never
- * written by this app). Batches and rosters are managed in the student portal;
- * this endpoint only reads them.
+ * written by this app). Batch/roster data is READ FROM THE SERVER'S COPY:
+ * a 30-minute server job refreshes it into Redis — page loads NEVER touch
+ * Firestore. Portal-side edits appear within 30 minutes.
  *
  * GET                /api/admin  → active portal batches (+ live rooms)
  * GET ?batch=<id>                → active enrollments for that batch
@@ -31,24 +33,11 @@ export async function GET(req: Request) {
   console.log(`[admin] GET by ${user.email} (uid=${user.uid}) filter=${batchFilter || "-"}`);
 
   if (batchFilter) {
-    return NextResponse.json({ students: await batchRoster(batchFilter) });
+    const students = await kvWrap(`admin:roster:${batchFilter}`, 1800, () => batchRoster(batchFilter));
+    return NextResponse.json({ students });
   }
 
-  const [batches, rooms] = await Promise.all([
-    activeBatches(),
-    adminDb().collection(COL.rooms).where("isLive", "==", true).get(),
-  ]);
-
-  // currentRoom comes from the app's Rooms registry, matched onto portal batches.
-  const liveByBatch = new Map<string, string>();
-  rooms.docs.forEach((d) => {
-    const r = d.data() as { batchId?: string; roomName?: string };
-    if (r.batchId && r.roomName) liveByBatch.set(r.batchId, r.roomName);
-  });
-  console.log(`[admin] serving batches=${batches.length} liveRooms=${rooms.docs.length}`);
-
-  return NextResponse.json({
-    batches: batches.map((b) => ({ ...b, currentRoom: liveByBatch.get(b.batchId) || "" })),
-    liveRooms: rooms.docs.map((d) => d.data()),
-  });
+  const { batches, liveRooms } = await kvWrap("admin:snapshot", 1800, loadAdminSnapshot);
+  console.log(`[admin] serving batches=${batches.length} liveRooms=${liveRooms.length}`);
+  return NextResponse.json({ batches, liveRooms });
 }

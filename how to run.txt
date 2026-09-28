@@ -1,18 +1,22 @@
-Start after PC restart:
+Start after PC restart (boots nginx + BOTH app colors + livekit/redis/egress):
 sudo docker compose up -d
 
-Rebuild (only after code changes):
-sudo docker compose up -d --build
+Deploy after code changes — ZERO downtime (builds, health-checks, flips, no gap):
+wsl -u root -e bash -c "cd /mnt/c/Users/sahaa/Documents/github_anandasvarupa/give_vcp && ./deploy.sh"
+(From a WSL terminal in the project folder, just: ./deploy.sh)
+
+Instant rollback after a bad deploy (old color is still running):
+flip deploy/upstream.conf to the other app color, then:
+docker compose exec web nginx -s reload
 
 Stop:
 sudo docker compose down
 
 See app logs / errors:
-sudo docker compose logs -f app
+sudo docker compose logs -f app-blue   (or app-green — check deploy/upstream.conf for who serves)
+Front-door (nginx) logs: sudo docker compose logs -f web
 
-Free leftover storage after a rebuild:
-docker image prune -f
-Free leftover storage after a rebuild (IMPORTANT - do this or the disk fills):
+Free leftover storage after a deploy:
 docker builder prune -f
 docker image prune -f
 
@@ -20,3 +24,8 @@ If C: is still full: the WSL disk (ext4.vhdx) keeps its size even after pruning.
 wsl --shutdown  (then as admin, in PowerShell):
 diskpart /s compact-script   (select vdisk + compact vdisk - ask ZCode for the script)
 Then start again: sudo docker compose up -d
+
+IMPORTANT (this PC only): never open the app via "localhost" — this machine's
+WSL networking blackholes IPv6, which "localhost" tries first. Use the desktop
+shortcuts (Classroom Admin / Classroom Reports), or http://localclass:3000 ,
+or http://127.0.0.1:3000 . On the VPS this does not apply — plain domain works.

@@ -114,9 +114,15 @@ export async function getRoomState(room: string): Promise<RoomStateSnapshot> {
 
 /** Read the chat transcript (for archive) and wipe all room state. */
 export async function drainRoomState(room: string): Promise<unknown[]> {
+  const chat = await readChatLog(room);
+  await wipeRoomState(room);
+  return chat;
+}
+
+/** Read-only: the full chat transcript without deleting anything. */
+export async function readChatLog(room: string): Promise<unknown[]> {
   const r = roomRedis();
-  const chatRows = await r.lrange(`chat:${room}`, 0, -1);
-  await r.del(`chat:${room}`, `hands:${room}`, `g:spotlight:${room}`, `g:flags:${room}`);
+  const chatRows = await r.lrange(`chat:${room}`, 0, -1).catch(() => [] as string[]);
   return (chatRows || [])
     .map((row) => {
       try {
@@ -126,4 +132,11 @@ export async function drainRoomState(room: string): Promise<unknown[]> {
       }
     })
     .filter(Boolean);
+}
+
+/** Wipe all ephemeral room state (chat, hands, spotlight, flags). */
+export async function wipeRoomState(room: string): Promise<void> {
+  await roomRedis()
+    .del(`chat:${room}`, `hands:${room}`, `g:spotlight:${room}`, `g:flags:${room}`)
+    .catch(() => {});
 }

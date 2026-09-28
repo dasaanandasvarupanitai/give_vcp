@@ -276,17 +276,23 @@ processing.
 ## 4. RUN / DEPLOY / VERIFY (Windows + WSL)
 
 ```bash
-# Start after PC restart
+# Start after PC restart — nginx front door + BOTH app colors + livekit/redis/egress
 wsl -u root -e bash -c "cd /mnt/c/Users/sahaa/Documents/github_anandasvarupa/give_vcp && docker compose up -d"
 
-# Rebuild after code changes (always verify!)
-wsl -u root -e bash -c "cd /mnt/c/Users/sahaa/Documents/github_anandasvarupa/give_vcp && docker build --network host -t give_vcp-app . && docker compose up -d"
+# Deploy after code changes — ZERO DOWNTIME (build + health-check + flip + reload)
+wsl -u root -e bash -c "cd /mnt/c/Users/sahaa/Documents/github_anandasvarupa/give_vcp && ./deploy.sh"
 
-# VERIFY the deploy actually shipped (pick a unique string from the new code)
-wsl -u root -e bash -c "docker exec give_vcp-app-1 grep -rl 'UNIQUE-NEW-CODE-STRING' /app/.next/server"
+# Instant rollback (old color still running): flip deploy/upstream.conf, then
+docker compose exec web nginx -s reload
 
-# App logs
-wsl -u root -e bash -c "docker logs --tail 100 -f give_vcp-app-1"
+# VERIFY the deploy actually shipped (pick a marker string from the new code)
+# The SERVING color is whatever deploy/upstream.conf names:
+wsl -u root -e bash -c "docker exec give_vcp-app-blue-1 grep -rl 'UNIQUE-NEW-CODE-STRING' /app/.next/server"
+
+# App logs (serving color = cat deploy/upstream.conf)
+wsl -u root -e bash -c "docker logs --tail 100 -f give_vcp-app-blue-1"
+# Front-door logs
+wsl -u root -e bash -c "docker logs --tail 100 -f give_vcp-web-1"
 
 # Read-only state dump (safe anytime)
 node scripts/diag-state.mjs
@@ -295,9 +301,12 @@ node scripts/diag-state.mjs
 wsl -u root -e bash -c "cd /mnt/c/Users/sahaa/Documents/github_anandasvarupa/give_vcp && docker compose down"
 ```
 
-Containers: give_vcp-app-1, give_vcp-livekit-1, give_vcp-egress-1,
-give_vcp-redis-1. Recordings on host at /var/lib/give_vcp/recordings (WSL).
-
+Containers: give_vcp-web-1 (nginx, owns :3000), give_vcp-app-blue-1 +
+give_vcp-app-green-1 (both always up; deploy flips between them; proctoring
+cron is leader-locked to one runner), give_vcp-livekit-1, give_vcp-redis-1,
+give_vcp-egress-1. Recordings on host at /var/lib/give_vcp/recordings (WSL).
+Deploy history: a cancelled build once shipped nothing while reported fixed —
+ALWAYS marker-verify the SERVING color.
 ---
 
 ## 5. KEY FILE MAP

@@ -5,7 +5,15 @@
 services:
   app:
     build: .
+    image: give_vcp-app
     restart: unless-stopped
+    # Disk guard: docker logs grow forever by default — thousands of
+    # class-hours of logs alone can fill the disk. Cap at 3 x 10MB.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     ports:
       - "3000:3000"
     environment:
@@ -37,6 +45,11 @@ services:
   livekit:
     image: livekit/livekit-server:latest
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     command: --config /etc/livekit.yaml
     environment:
       - NODE_IP=127.0.0.1
@@ -51,6 +64,11 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     ports:
       # Loopback-only publish: the egress container runs on the host network
       # (see its config) and reaches redis here. Never exposed to the LAN.
@@ -65,6 +83,11 @@ services:
     # recording ICE would never connect). On the VPS with a real IP this can
     # revert to the default bridge network + service-name URLs.
     network_mode: host
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     environment:
       - EGRESS_CONFIG_FILE=/etc/egress.yaml
     volumes:

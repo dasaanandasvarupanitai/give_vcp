@@ -31,6 +31,23 @@ export async function POST(req: Request) {
   const identity = event.participant?.identity || "";
   const now = Date.now();
 
+  // LiveKit redelivers webhooks (at-least-once) — a replayed participant_joined
+  // would double-count rejoins and re-run writes. Dedupe on the event id;
+  // idempotent events (room_started merge) pass through on repeat anyway.
+  const eventId = (event as { id?: string }).id || "";
+  if (eventId && identity) {
+    try {
+      const { roomRedis } = await import("@/lib/room-state");
+      const fresh = await roomRedis().set(`wh:${eventId}`, "1", "EX", 3600, "NX");
+      if (fresh !== "OK") {
+        console.log(`[webhook] duplicate event ${event.event} ${eventId} — dropped`);
+        return NextResponse.json({ ok: true, duplicate: true });
+      }
+    } catch {
+      /* Redis down — process anyway (old behavior) */
+    }
+  }
+
   const sessionRef = room && identity ? db.collection(COL.liveSessions).doc(`${room}__${identity}`) : null;
 
   switch (event.event as string) {

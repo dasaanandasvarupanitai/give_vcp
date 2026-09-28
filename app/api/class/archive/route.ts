@@ -24,16 +24,41 @@ export async function POST(req: Request) {
   if (!room) return NextResponse.json({ error: "room_required" }, { status: 400 });
 
   const chat = Array.isArray(body.chat) ? body.chat.slice(0, 2000) : [];
-  await adminDb().collection("ClassArchive").doc(room).set(
-    {
-      room,
-      batchId: (body.batchId || "").trim(),
-      archivedBy: user.email,
-      endedAt: Date.now(),
-      messageCount: chat.length,
-      chat,
-    },
-    { merge: true }
-  );
-  return NextResponse.json({ ok: true, archived: chat.length });
+  // Validate every row: Firestore rejects the WHOLE write on one undefined
+  // field, and unbounded strings can blow the 1 MiB doc cap.
+  const clean = JSON.parse(
+    JSON.stringify(
+      chat.filter(
+        (m) =>
+          m &&
+          typeof m === "object" &&
+          typeof (m as { text?: unknown }).text === "string" &&
+          typeof (m as { from?: unknown }).from === "string"
+      )
+    )
+  ).map((m: Record<string, unknown>) => ({
+    ...m,
+    text: String(m.text).slice(0, 2000),
+    from: String(m.from).slice(0, 120),
+  }));
+  if (JSON.stringify(clean).length > 900_000) {
+    return NextResponse.json({ error: "chat_too_large" }, { status: 413 });
+  }
+  try {
+    await adminDb().collection("ClassArchive").doc(room).set(
+      {
+        room,
+        batchId: (body.batchId || "").trim(),
+        archivedBy: user.email,
+        endedAt: Date.now(),
+        messageCount: clean.length,
+        chat: clean,
+      },
+      { merge: true }
+    );
+  } catch (e) {
+    console.error(`[class/archive] write failed for ${room}:`, e);
+    return NextResponse.json({ error: "archive_write_failed" }, { status: 500 });
+  }
+  return NextResponse.json({ ok: true, archived: clean.length });
 }

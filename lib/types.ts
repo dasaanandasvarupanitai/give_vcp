@@ -77,6 +77,8 @@ export interface RoomDoc {
   allowUnmute?: boolean; // students may unmute themselves (default true)
   allowShare?: boolean; // students may share screen (default false; host/co-hosts always can)
   recording?: { active: boolean; egressId?: string; startedAt?: number; file?: string };
+  // RTMP push to YouTube/Facebook. The stream key is NEVER stored — only the egress id.
+  liveStream?: { active?: boolean; egressId?: string; platform?: string; startedAt?: number };
 }
 
 export interface CommandDoc {

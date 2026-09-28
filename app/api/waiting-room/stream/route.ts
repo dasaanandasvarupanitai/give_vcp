@@ -58,7 +58,13 @@ export async function GET(req: Request) {
       };
       const off = onWaitingRoomChange(listener);
       const ping = setInterval(() => {
-        if (!closed) controller.enqueue(encoder.encode(`: ping\n\n`));
+        if (closed) return;
+        try {
+          controller.enqueue(encoder.encode(`: ping\n\n`));
+        } catch {
+          closed = true;
+          clearInterval(ping);
+        }
       }, 25_000);
       await push(); // initial list
       req.signal.addEventListener("abort", () => {

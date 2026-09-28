@@ -4,6 +4,7 @@ import { getSession } from "@/lib/room-sessions";
 import { roomService, sendToRoom } from "@/lib/livekit";
 import { adminDb } from "@/lib/firebase-admin";
 import { appendChat, getStaff, setHand, setStaff } from "@/lib/room-state";
+import { rateLimit } from "@/lib/rate-limit";
 import { COL, type ChatMsg, type RoomDoc } from "@/lib/types";
 
 /**
@@ -46,6 +47,11 @@ export async function POST(req: Request) {
     }
     identity = session.identity;
     displayName = session.name || session.identity;
+  }
+
+  // Flood guard: 30 events / 10s per person per room. Fail-open by design.
+  if (!(await rateLimit(`say:${room}:${identity}`, 30, 10))) {
+    return NextResponse.json({ error: "rate_limited" }, { status: 429 });
   }
 
   // You must actually BE in the room to speak into it (server-side check
@@ -93,7 +99,12 @@ export async function POST(req: Request) {
   }
 
   const msg: ChatMsg = {
-    id: (body.id || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`).slice(0, 40),
+    // Client-supplied ids only accepted if well-formed — a crafted id must not
+    // inject junk into the dedupe keyspace. Otherwise the server mints one.
+    id:
+      typeof body.id === "string" && /^[a-zA-Z0-9_-]{6,40}$/.test(body.id)
+        ? body.id
+        : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     from: identity,
     name: displayName || identity,
     text,
@@ -102,6 +113,8 @@ export async function POST(req: Request) {
   };
   await appendChat(room, msg);
   console.log(`[say] chat ${identity} -> ${to === "*" ? "everyone" : to} in ${room} (${text.length} chars)`);
-  await sendToRoom(room, { t: "chat", ...msg });
+  // Private messages ride the wire ONLY to the two parties — broadcasting a
+  // PM to the room and relying on clients to filter hands it to every browser.
+  await sendToRoom(room, { t: "chat", ...msg }, to === "*" ? undefined : [to, identity]);
   return NextResponse.json({ ok: true, id: msg.id });
 }

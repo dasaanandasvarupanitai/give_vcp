@@ -15,6 +15,7 @@ import type { ChatMsg } from "@/lib/types";
 import "@livekit/components-styles";
 import ParticipantTile from "./ParticipantTile";
 import ChatPanel from "./ChatPanel";
+import StreamControls from "./StreamControls";
 import HostPanel from "./HostPanel";
 import WaitingView from "./WaitingView";
 import type { WaitingItem } from "./HostPanel";
@@ -66,6 +67,7 @@ export type ChannelMsg =
   | { t: "ack"; promptId: string; accepted: boolean; from: string }
   | { t: "spotlight"; targets: string[] }
   | { t: "recording"; active: boolean; detail?: string }
+  | { t: "streaming"; active: boolean; platform?: string }
   | {
       t: "state";
       hostEmail?: string;
@@ -74,6 +76,7 @@ export type ChannelMsg =
       shareOk?: string[];
       spotlight?: string[];
       recording?: boolean;
+      streaming?: boolean;
       flags?: { autoMute?: boolean; allowUnmute?: boolean; allowShare?: boolean };
     }
   | { t: "refresh"; skipStaff?: boolean }
@@ -153,7 +156,7 @@ export default function VideoRoom({ auth, room, batchId }: { auth: RoomAuth; roo
             you back in.
           </p>
           {cameraKicked.reqId ? (
-            <WaitingView reqId={cameraKicked.reqId} room={room} />
+            <WaitingView reqId={cameraKicked.reqId} room={room} forceArmer />
           ) : (
             <p className="text-sm text-slate-400">Waiting for the host…</p>
           )}
@@ -232,6 +235,13 @@ function RoomContent({
   const [handUp, setHandUp] = useState(false);
   const [tab, setTab] = useState<"none" | "participants" | "chat" | "waiting">("none");
   const [view, setView] = useState<"gallery" | "speaker">("gallery");
+  // Bandwidth guard: downloading every camera in a 50-person gallery burns
+  // server bandwidth fast. Until the user picks a view themselves, big classes
+  // default to speaker view (1 big stream + audio instead of 50 small ones).
+  const [viewManual, setViewManual] = useState(false);
+  useEffect(() => {
+    if (!viewManual) setView(participants.length > 12 ? "speaker" : "gallery");
+  }, [participants.length, viewManual]);
   const [leaveMenu, setLeaveMenu] = useState(false);
   const [hostMenu, setHostMenu] = useState(false);
   const [bgMenu, setBgMenu] = useState(false);
@@ -253,6 +263,7 @@ function RoomContent({
   const [shareOk, setShareOk] = useState<string[]>(auth.shareOk || []);
   const [spotlighted, setSpotlighted] = useState<string[]>(auth.spotlight || []);
   const [recordingActive, setRecordingActive] = useState(auth.recordingActive || false);
+  const [streamingActive, setStreamingActive] = useState(false);
   const [flags, setFlags] = useState<{
     autoMute?: boolean;
     allowUnmute?: boolean;
@@ -325,6 +336,7 @@ function RoomContent({
         spotlight?: string[];
         flags?: { autoMute?: boolean; allowUnmute?: boolean; allowShare?: boolean };
         recording?: boolean;
+        streaming?: boolean;
       };
       if (Array.isArray(d.chat) && d.chat.length) setChat((c) => (c.length ? c : d.chat as ChatMsg[]));
       if (d.hands) {
@@ -334,6 +346,7 @@ function RoomContent({
       if (d.spotlight && d.spotlight.length) setSpotlighted(d.spotlight);
       if (d.flags) setFlags((f) => ({ ...d.flags, ...f }));
       if (typeof d.recording === "boolean") setRecordingActive(d.recording);
+      if (typeof d.streaming === "boolean") setStreamingActive(d.streaming);
     })();
     return () => {
       cancelled = true;
@@ -385,6 +398,10 @@ function RoomContent({
           if (msg.detail) setBanner(msg.detail);
           break;
         }
+        case "streaming": {
+          setStreamingActive(msg.active);
+          break;
+        }
         case "state": {
           if (msg.hostEmail !== undefined) setHostEmail(msg.hostEmail);
           if (msg.subhosts) setSubhosts(msg.subhosts);
@@ -392,6 +409,7 @@ function RoomContent({
           if (msg.shareOk) setShareOk(msg.shareOk);
           if (msg.spotlight) setSpotlighted(msg.spotlight);
           if (msg.recording !== undefined) setRecordingActive(msg.recording);
+          if (msg.streaming !== undefined) setStreamingActive(msg.streaming);
           if (msg.flags) setFlags(msg.flags);
           break;
         }
@@ -664,6 +682,18 @@ function RoomContent({
   const gridTiles = allTiles.filter((t) => !mainIds.includes(t.participant.identity));
   const speakerTile = mainTiles[0] || gridTiles[0] || allTiles[0];
 
+  // Gallery pagination — rendering 200 DOM video tiles at once crawls the
+  // browser even with adaptiveStream. 16 tiles per page keeps decode + layout
+  // cheap; paging is instant since all tracks stay subscribed.
+  const GALLERY_PAGE_SIZE = 16;
+  const [galleryPage, setGalleryPage] = useState(0);
+  const galleryPages = Math.max(1, Math.ceil(gridTiles.length / GALLERY_PAGE_SIZE));
+  const safeGalleryPage = Math.min(galleryPage, galleryPages - 1);
+  const pagedTiles = gridTiles.slice(
+    safeGalleryPage * GALLERY_PAGE_SIZE,
+    safeGalleryPage * GALLERY_PAGE_SIZE + GALLERY_PAGE_SIZE
+  );
+
   const toggleTab = (t: "participants" | "chat" | "waiting") =>
     setTab((cur) => (cur === t ? "none" : t));
 
@@ -694,6 +724,7 @@ function RoomContent({
             </span>
           )}
           {recordingActive && <span className="badge badge-red">● Recording</span>}
+          {streamingActive && <span className="badge badge-red">● Live on air</span>}
           {banner && <span className="badge badge-brand">{banner}</span>}
         </div>
       </header>
@@ -704,13 +735,19 @@ function RoomContent({
           <div className="absolute right-2 top-2 z-10 flex gap-1 rounded-lg bg-white/95 p-1 shadow">
             <button
               className={`rounded px-2.5 py-1 text-xs font-medium ${view === "speaker" ? "bg-orange-500 text-white" : "text-slate-600 hover:bg-slate-100"}`}
-              onClick={() => setView("speaker")}
+              onClick={() => {
+                setViewManual(true);
+                setView("speaker");
+              }}
             >
               Speaker
             </button>
             <button
               className={`rounded px-2.5 py-1 text-xs font-medium ${view === "gallery" ? "bg-orange-500 text-white" : "text-slate-600 hover:bg-slate-100"}`}
-              onClick={() => setView("gallery")}
+              onClick={() => {
+                setViewManual(true);
+                setView("gallery");
+              }}
             >
               Gallery
             </button>
@@ -739,7 +776,7 @@ function RoomContent({
                 fill
               />
               <div className="mt-3 grid auto-rows-min grid-cols-4 gap-2 sm:grid-cols-6 lg:grid-cols-8">
-                {gridTiles.map((t) => (
+                {pagedTiles.map((t) => (
                   <ParticipantTile
                     key={t.participant.identity}
                     trackRef={t}
@@ -750,6 +787,7 @@ function RoomContent({
                   />
                 ))}
               </div>
+              {galleryPages > 1 && <GalleryPager page={safeGalleryPage} pages={galleryPages} onPage={setGalleryPage} />}
             </>
           ) : view === "speaker" && speakerTile ? (
             <div className="flex h-full w-full items-center justify-center">
@@ -786,7 +824,7 @@ function RoomContent({
                 </div>
               )}
               <div className="grid auto-rows-min grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                {gridTiles.map((t) => (
+                {pagedTiles.map((t) => (
                   <ParticipantTile
                     key={t.participant.identity}
                     trackRef={t}
@@ -799,6 +837,7 @@ function RoomContent({
                   />
                 ))}
               </div>
+              {galleryPages > 1 && <GalleryPager page={safeGalleryPage} pages={galleryPages} onPage={setGalleryPage} />}
             </>
           )}
           {participants.length === 0 && (
@@ -867,6 +906,7 @@ function RoomContent({
                     shareOk,
                     spotlight: spotlighted,
                     recordingActive,
+                    streaming: streamingActive,
                     flags,
                   }}
                   waitingItems={waitingItems}
@@ -874,7 +914,7 @@ function RoomContent({
                 />
               )}
               {tab === "waiting" && isStaff && (
-                <HostPanel room={room} identity={auth.identity} mode="waiting" isStaff={isStaff} publish={send} hands={hands} roomState={{ hostEmail, subhosts, guests, shareOk, spotlight: spotlighted, recordingActive, flags }} waitingItems={waitingItems} onWaitingAct={handleWaitingAct} />
+                <HostPanel room={room} identity={auth.identity} mode="waiting" isStaff={isStaff} publish={send} hands={hands} roomState={{ hostEmail, subhosts, guests, shareOk, spotlight: spotlighted, recordingActive, streaming: streamingActive, flags }} waitingItems={waitingItems} onWaitingAct={handleWaitingAct} />
               )}
               {tab === "chat" && (user || auth.role === "guest") && (
                 <ChatPanel
@@ -989,15 +1029,6 @@ function RoomContent({
             {hostMenu && (
               <div className="fixed bottom-20 left-1/2 z-50 w-72 -translate-x-1/2 rounded-xl border border-slate-200 bg-white p-2 shadow-xl">
                 <label className="flex cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-sm hover:bg-slate-100">
-                  <span>Mute all upon entry</span>
-                  <input
-                    type="checkbox"
-                    className="h-4 w-4 accent-orange-500"
-                    checked={flags.autoMute === true}
-                    onChange={(e) => setFlag("autoMute", e.target.checked)}
-                  />
-                </label>
-                <label className="flex cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-sm hover:bg-slate-100">
                   <span>Allow students to unmute</span>
                   <input
                     type="checkbox"
@@ -1045,6 +1076,8 @@ function RoomContent({
                         ? "Stop recording"
                         : "Record class audio"}
                 </button>
+                <div className="my-1 border-t border-slate-100" />
+                <StreamControls identity={auth.identity} hostEmail={hostEmail} streaming={streamingActive} />
               </div>
             )}
           </div>
@@ -1120,10 +1153,9 @@ function RoomContent({
                 className="w-full rounded-lg px-3 py-2.5 text-left text-sm font-medium text-red-600 hover:bg-red-50"
                 onClick={async () => {
                   setLeaveMenu(false);
-                  // One batched archive write, then end the class.
-                  await api("/api/class/archive", {
-                    body: { room, batchId, chat },
-                  }).catch(() => {});
+                  // end_class archives everything server-side (chat, camera
+                  // stats, sessions) — the client no longer writes a shallow
+                  // ClassArchive doc first (that race broke reports).
                   await api("/api/controls", { body: { action: "end_class", room } });
                   if (auth.role === "host") {
                     window.location.replace("/admin");
@@ -1175,6 +1207,38 @@ function RoomContent({
           }}
         />
       )}
+    </div>
+  );
+}
+
+function GalleryPager({
+  page,
+  pages,
+  onPage,
+}: {
+  page: number;
+  pages: number;
+  onPage: (p: number) => void;
+}) {
+  return (
+    <div className="mt-3 flex items-center justify-center gap-3 text-xs text-slate-500">
+      <button
+        className="rounded-lg border border-slate-200 bg-white px-3 py-1 font-medium shadow-sm transition hover:bg-slate-50 disabled:opacity-40"
+        disabled={page === 0}
+        onClick={() => onPage(page - 1)}
+      >
+        ‹ Prev
+      </button>
+      <span>
+        Page {page + 1} / {pages}
+      </span>
+      <button
+        className="rounded-lg border border-slate-200 bg-white px-3 py-1 font-medium shadow-sm transition hover:bg-slate-50 disabled:opacity-40"
+        disabled={page >= pages - 1}
+        onClick={() => onPage(page + 1)}
+      >
+        Next ›
+      </button>
     </div>
   );
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { storeToken } from "@/lib/client-auth";
+import { api, storeToken } from "@/lib/client-auth";
 import CameraArmer from "./CameraArmer";
 
 /**
@@ -14,11 +14,15 @@ export default function WaitingView({
   reqId,
   guestId,
   room,
+  forceArmer,
   onReknock,
 }: {
   reqId: string;
   guestId?: string;
   room: string;
+  /** Camera-kick overlay passes this: show the turn-on button immediately,
+   * not only after a successful status poll confirms the reason. */
+  forceArmer?: boolean;
   /** Join page passes this so a denied guest can knock again without
    * re-opening the link. The in-class camera-kick overlay does not. */
   onReknock?: () => void;
@@ -37,8 +41,20 @@ export default function WaitingView({
       try {
         const qs = new URLSearchParams({ reqId });
         if (guestId) qs.set("guestId", guestId);
-        const res = await fetch(`/api/waiting-room/status?${qs.toString()}`);
-        const data = await res.json();
+        // api() attaches the Firebase ID token when the visitor is signed in —
+        // required for STUDENT tickets (server checks the email matches).
+        const res = await api(`/api/waiting-room/status?${qs.toString()}`);
+        const data = (res.data || {}) as {
+          status?: string;
+          room?: string;
+          token?: string;
+          url?: string;
+          role?: string;
+          identity?: string;
+          batchId?: string;
+          type?: string;
+          reason?: string;
+        };
         if (data.status === "admitted") {
           done.current = true;
           const target = encodeURIComponent(data.room || room);
@@ -117,6 +133,7 @@ export default function WaitingView({
       <h2 className="mb-1 text-lg font-semibold">Waiting Room</h2>
       <p className="text-sm text-slate-400">{note}</p>
       {isStudentTicket && reqId && !dead && <CameraArmer reqId={reqId} />}
+      {forceArmer && !isStudentTicket && reqId && !dead && <CameraArmer reqId={reqId} />}
       {dead && onReknock && (
         <button className="btn-ghost mt-2" onClick={onReknock}>
           Ask again

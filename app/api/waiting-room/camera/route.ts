@@ -4,6 +4,8 @@ import { requireUser } from "@/lib/api-auth";
 import { createToken } from "@/lib/livekit";
 import { wrPublish } from "@/lib/realtime";
 import { createSession, indexSession, SESSION_COOKIE } from "@/lib/room-sessions";
+import { clearKickBlock } from "@/lib/kick-block";
+import { settleKick } from "@/lib/cam-stats";
 import { COL, type WaitingRoomDoc } from "@/lib/types";
 
 /**
@@ -56,6 +58,9 @@ export async function POST(req: Request) {
   await indexSession(data.room, user.email, sid).catch(() => {});
   await ref.update({ status: "admitted", token, role: "student", cameraOn: true });
   wrPublish(`wr:${reqId}`, "changed");
+  // Lift the cron denylist and close the kicked-time clock — they're back.
+  await clearKickBlock(data.room, user.email);
+  await settleKick(data.room, user.email);
   console.log(`[waiting-room] auto-readmitted ${user.email} to ${data.room} (camera back on)`);
   const out = NextResponse.json({ ok: true });
   out.cookies.set(SESSION_COOKIE, sid, {

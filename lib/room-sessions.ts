@@ -8,7 +8,9 @@ import { roomRedis } from "./room-state";
  * readmission ticket). Revocation = delete the key — instant, server-side.
  */
 
-const TTL_SECONDS = 6 * 60 * 60; // a class day, not a leakable 12h JWT lifetime
+// Aligned with the LiveKit JWT TTL (4h, lib/livekit.ts) — a longer-lived
+// session would hand out expired tokens after the JWT dies mid-class.
+const TTL_SECONDS = 4 * 60 * 60;
 export const SESSION_COOKIE = "rsid";
 
 export interface RoomSession {
@@ -24,14 +26,17 @@ export interface RoomSession {
 
 const key = (sid: string) => `rs:${sid}`;
 
+/**
+ * Redis failure THROWS — the caller must 503, not hand the browser a cookie
+ * for a session that was never stored (that 403-loops the room gate forever).
+ */
 export async function createSession(session: Omit<RoomSession, never>): Promise<string> {
   const sid = randomUUID();
   await roomRedis()
     .multi()
     .set(key(sid), JSON.stringify(session))
     .expire(key(sid), TTL_SECONDS)
-    .exec()
-    .catch(() => {});
+    .exec();
   return sid;
 }
 
@@ -58,5 +63,7 @@ export async function revokeRoomSession(room: string, identity: string): Promise
 }
 
 export async function indexSession(room: string, identity: string, sid: string): Promise<void> {
-  await roomRedis().sadd(`rsidx:${room}:${identity}`, sid).catch(() => {});
+  const idxKey = `rsidx:${room}:${identity}`;
+  // The set must die with the sessions it points at — unbounded growth.
+  await roomRedis().multi().sadd(idxKey, sid).expire(idxKey, TTL_SECONDS).exec().catch(() => {});
 }

@@ -64,6 +64,30 @@ export async function activeBatches(): Promise<PortalBatch[]> {
     .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
 }
 
+/**
+ * The admin console snapshot: active batches + which rooms are live. This is
+ * the ONE loader for /api/admin — Firestore is read only when the Redis copy
+ * expires (the 30-minute server refresh keeps it warm), never per page load.
+ */
+export async function loadAdminSnapshot(): Promise<{
+  batches: Array<PortalBatch & { currentRoom: string }>;
+  liveRooms: unknown[];
+}> {
+  const [batches, rooms] = await Promise.all([
+    activeBatches(),
+    adminDb().collection(COL.rooms).where("isLive", "==", true).get(),
+  ]);
+  const liveByBatch = new Map<string, string>();
+  rooms.docs.forEach((d) => {
+    const r = d.data() as { batchId?: string; roomName?: string };
+    if (r.batchId && r.roomName) liveByBatch.set(r.batchId, r.roomName);
+  });
+  return {
+    batches: batches.map((b) => ({ ...b, currentRoom: liveByBatch.get(b.batchId) || "" })),
+    liveRooms: rooms.docs.map((d) => d.data()),
+  };
+}
+
 /** One portal batch by id (for showing real names in the room header). */
 export async function getBatchById(batchId: string): Promise<PortalBatch | null> {
   if (!batchId) return null;

@@ -35,6 +35,7 @@ function JoinInner() {
   const [waiting, setWaiting] = useState<{ reqId: string; guestId?: string; room: string } | null>(
     null
   );
+  const [kickReason, setKickReason] = useState("");
 
   const batchId = params.get("batch") || "";
   const roomParam = params.get("room") || "";
@@ -61,6 +62,7 @@ function JoinInner() {
       }
       if (res.status === 403 && res.data.error === "awaiting_readmission") {
         setWaiting({ reqId: res.data.reqId, room });
+        setKickReason(res.data.kickReason || "camera_off");
         setPhase("waiting");
         setMessage(
           res.data.kickReason === "host_removed"
@@ -159,15 +161,11 @@ function JoinInner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authLoading, user]);
 
-  // "Ask again" from a denied/ended waiting screen: forget the old ticket and
-  // start a fresh knock (the host decides again).
+  // "Ask again" from a denied/ended waiting screen: start a fresh knock —
+  // the host decides again. No ticket state lives in the browser; the server
+  // is the source of truth (HttpOnly cookie for guests, email for students).
   const reknock = useCallback(async () => {
     if (!waiting || !user) return;
-    try {
-      sessionStorage.removeItem(`wr_ticket:${waiting.room}`);
-    } catch {
-      /* ignore */
-    }
     const room = waiting.room;
     setWaiting(null);
     await knock(room, batchId, user.displayName || "Guest");
@@ -181,6 +179,7 @@ function JoinInner() {
           reqId={waiting.reqId}
           guestId={waiting.guestId}
           room={waiting.room}
+          forceArmer={kickReason === "camera_off"}
           onReknock={reknock}
         />
       </div>

@@ -21,6 +21,7 @@ export interface RoomState {
   shareOk: string[];
   spotlight: string[];
   recordingActive: boolean;
+  streaming?: boolean;
   flags: { autoMute?: boolean; allowUnmute?: boolean; allowShare?: boolean };
 }
 

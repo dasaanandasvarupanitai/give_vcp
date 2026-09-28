@@ -3,6 +3,7 @@ import { adminDb } from "@/lib/firebase-admin";
 import { requireUser } from "@/lib/api-auth";
 import { createToken } from "@/lib/livekit";
 import { createSession, getSession, indexSession, SESSION_COOKIE } from "@/lib/room-sessions";
+import { rateLimit } from "@/lib/rate-limit";
 import { getBatchById } from "@/lib/portal";
 import { COL, type RoomDoc, type WaitingRoomDoc } from "@/lib/types";
 
@@ -51,6 +52,13 @@ export async function POST(req: Request) {
   if (!identity) {
     console.log("[wr-enter] rejected: no identity");
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  }
+
+  // 15 entries/min per PERSON (not per room — guests must not starve each
+  // other). Admitted guests poll this while connecting; more = scripted
+  // mint-farming. Fail-open.
+  if (!(await rateLimit(`wrenter:${identity}`, 15, 60))) {
+    return NextResponse.json({ error: "rate_limited" }, { status: 429 });
   }
 
   // Newest ADMITTED ticket for this person + room.

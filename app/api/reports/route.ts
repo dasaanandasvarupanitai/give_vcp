@@ -28,7 +28,6 @@ interface SessRow {
   rejoins: number;
   kicks: number;
 }
-
 interface ArchiveDoc {
   batchId?: string;
   startedAt?: number;
@@ -68,6 +67,7 @@ export async function GET(req: Request) {
     const archSnap = await db
       .collection("ClassArchive")
       .where("batchId", "==", batchId)
+      .limit(50) // full docs carry whole chat transcripts — never unbounded
       .get()
       .catch(() => null);
     (archSnap?.docs || []).forEach((d) => {
@@ -81,7 +81,8 @@ export async function GET(req: Request) {
         room: d.id,
         startedAt,
         endedAt,
-        lengthMs: Math.max(0, endedAt - startedAt),
+        // startedAt=0 (old/broken archive) would make length = the epoch — never show that
+        lengthMs: startedAt && endedAt ? Math.max(0, endedAt - startedAt) : 0,
         present: [...identities].filter((i) => rosterSet.has(i)).length,
         rosterSize: roster.length,
         live: false,
@@ -166,7 +167,7 @@ export async function GET(req: Request) {
     });
   }
 
-  const lengthMs = Math.max(0, (endedAt || now) - startedAt);
+  const lengthMs = startedAt ? Math.max(0, (endedAt || now) - startedAt) : 0;
   const roster = await getRoster(effBatch);
 
   const students = roster.map((s) => {
@@ -189,9 +190,10 @@ export async function GET(req: Request) {
       onMs,
       offMs,
       onlineMs,
+      kicks: Math.max(cam?.kicks || 0, sess?.kicks || 0),
+      kickedMs: Math.max(0, cam?.kickedMs || 0),
       onPctOfClass: lengthMs ? Math.min(100, Math.round((onMs / lengthMs) * 100)) : 0,
       onPctOfOwn: onlineMs ? Math.min(100, Math.round((onMs / onlineMs) * 100)) : 0,
-      kicks: Math.max(cam?.kicks || 0, sess?.kicks || 0),
     };
   });
 

@@ -48,7 +48,7 @@ export async function createToken(req: TokenRequest): Promise<string> {
   const at = new AccessToken(process.env.LIVEKIT_API_KEY, process.env.LIVEKIT_API_SECRET, {
     identity: req.identity,
     name: req.name,
-    ttl: (req.ttlMinutes ?? 12 * 60) * 60,
+    ttl: (req.ttlMinutes ?? 4 * 60) * 60, // 4h — class length; a leaked token dies with the class
     metadata: JSON.stringify(req.metadata ?? {}),
   });
   const isStaff = req.role === "host" || req.role === "subhost";

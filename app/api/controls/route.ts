@@ -2,13 +2,14 @@ import { NextResponse } from "next/server";
 import { adminDb, isHost } from "@/lib/firebase-admin";
 import { requireUser } from "@/lib/api-auth";
 import { createToken, egressClient, roomService, sendToRoom } from "@/lib/livekit";
-import { drainRoomState, setFlags as setFlagsRedis, setSpotlight } from "@/lib/room-state";
-import { drainCamStats } from "@/lib/cam-stats";
+import { readCamStats, settleKick, wipeCamStats } from "@/lib/cam-stats";
+import { readChatLog, wipeRoomState, setFlags as setFlagsRedis, setSpotlight } from "@/lib/room-state";
+import { addKickBlock } from "@/lib/kick-block";
 import { dropRoster } from "@/lib/roster-cache";
 import { setStaff } from "@/lib/room-state";
 import { wrPublish } from "@/lib/realtime";
 import { createSession, indexSession, revokeRoomSession } from "@/lib/room-sessions";
-import { TrackType } from "livekit-server-sdk";
+import { StreamOutput, StreamProtocol, TrackType } from "livekit-server-sdk";
 import { breakoutRoom, COL, type RoomDoc, type WaitingRoomDoc } from "@/lib/types";
 
 /**
@@ -38,7 +39,18 @@ export async function POST(req: Request) {
   const db = adminDb();
   const svc = roomService();
   const roomDoc = await db.collection(COL.rooms).doc(room).get();
-  const roomData = roomDoc.exists ? (roomDoc.data() as RoomDoc) : null;
+  // Never mutate a room that doesn't exist — a typo'd room name would
+  // otherwise create junk docs (set/merge happily creates).
+  if (!roomDoc.exists) return NextResponse.json({ error: "room_not_found" }, { status: 404 });
+  const roomData = roomDoc.data() as RoomDoc;
+
+  // Room-scoped staff gate: portal-teacher status alone is not enough —
+  // only THIS room's host or a co-host may act on it. (go_live/stop_live
+  // additionally require the owner via requireRoomOwner.)
+  const roomStaff = new Set([roomData.hostEmail, ...(roomData.subhosts || [])].filter(Boolean) as string[]);
+  if (!roomStaff.has(user.email)) {
+    return NextResponse.json({ error: "not_room_staff" }, { status: 403 });
+  }
 
   const stateSnapshot = () => ({
     t: "state",
@@ -48,12 +60,32 @@ export async function POST(req: Request) {
     shareOk: roomData?.shareOk || [],
     spotlight: roomData?.pinned_speakers || [],
     recording: roomData?.recording?.active || false,
+    streaming: roomData?.liveStream?.active === true,
     flags: {
       autoMute: roomData?.autoMute === true,
       allowUnmute: roomData?.allowUnmute === true,
       allowShare: roomData?.allowShare === true,
     },
   });
+
+  /** Only the room's OWN host may start/stop a public stream — co-hosts cannot. */
+  const requireRoomOwner = () => {
+    if (!roomData || roomData.hostEmail !== user.email) {
+      return NextResponse.json({ error: "host_only" }, { status: 403 });
+    }
+    return null;
+  };
+
+  /**
+   * The host is untouchable: a co-host can never kick/mute/spotlight/move/
+   * restrict the host. Only the host himself passes.
+   */
+  const protectHost = (targets: string[]) => {
+    if (roomData?.hostEmail && targets.includes(roomData.hostEmail) && user.email !== roomData.hostEmail) {
+      return NextResponse.json({ error: "host_protected" }, { status: 403 });
+    }
+    return null;
+  };
 
   switch (action) {
     case "mute_all":
@@ -78,6 +110,8 @@ export async function POST(req: Request) {
 
     case "mute_one": {
       if (!target) return NextResponse.json({ error: "target_required" }, { status: 400 });
+      const hostErr = protectHost([target]);
+      if (hostErr) return hostErr;
       const participants = await svc.listParticipants(room);
       const p = participants.find((x) => x.identity === target);
       if (!p) return NextResponse.json({ error: "not_in_room" }, { status: 404 });
@@ -91,30 +125,45 @@ export async function POST(req: Request) {
 
     case "kick": {
       if (!target) return NextResponse.json({ error: "target_required" }, { status: 400 });
+      const hostErr = protectHost([target]);
+      if (hostErr) return hostErr;
       // Removal has TEETH: re-entry = fresh knock + fresh host admit.
       // 1) every open ticket for this person in this room becomes
       //    denied/host_removed (kills the admitted-resume + re-mint path),
       // 2) their server session is revoked (refresh cannot walk back in),
-      // 3) removed from the media room; the webhook bounces held-JWT rejoins.
-      const open = await db
+      // 3) removed from the media room; the webhook bounces held-JWT rejoins
+      //    and the cron denylist is the second net if that event is lost.
+      // Tickets are matched by EMAIL or GUEST ID — anonymous guests have no
+      // email, and their admitted ticket MUST die with the kick too.
+      const byEmail = await db
         .collection(COL.waitingRoom)
         .where("email", "==", target)
         .where("room", "==", room)
         .get()
         .catch(() => null);
-      const live = open?.docs.filter((d) => {
-        const st = (d.data() as WaitingRoomDoc).status;
-        return st === "admitted" || st === "waiting";
-      }) || [];
+      const byGuest = target.startsWith("guest_")
+        ? await db
+            .collection(COL.waitingRoom)
+            .where("guestId", "==", target)
+            .where("room", "==", room)
+            .get()
+            .catch(() => null)
+        : null;
+      const live =
+        [...(byEmail?.docs || []), ...(byGuest?.docs || [])].filter((d) => {
+          const st = (d.data() as WaitingRoomDoc).status;
+          return st === "admitted" || st === "waiting";
+        }) || [];
       if (live.length) {
         const b = db.batch();
         live.forEach((d) => b.update(d.ref, { status: "denied", reason: "host_removed" }));
         await b.commit().catch(() => {});
       } else {
-        // No ticket existed (enrolled student) — create the block fresh.
+        // No ticket existed (enrolled student) — create the block fresh,
+        // keyed correctly: guests by guestId, never a fake email.
         await db.collection(COL.waitingRoom).add({
           type: "guest",
-          email: target,
+          ...(target.startsWith("guest_") ? { guestId: target } : { email: target }),
           name: target,
           batchId: roomData?.batchId || "",
           room,
@@ -125,12 +174,17 @@ export async function POST(req: Request) {
       }
       console.log(`[kick] ${target} removed from ${room} by ${user.email} — re-entry requires fresh admit`);
       await revokeRoomSession(room, target).catch(() => {});
-      await svc.removeParticipant(room, target);
+      await addKickBlock(room, target);
+      await svc.removeParticipant(room, target).catch((e: unknown) => {
+        console.warn(`[kick] removeParticipant ${target} already gone:`, e);
+      });
       return NextResponse.json({ ok: true });
     }
 
     case "spotlight": {
       const targets = ((body.payload?.targets as string[]) || []).slice(0, 2);
+      const hostErr = protectHost(targets);
+      if (hostErr) return hostErr;
       await roomDoc.ref.set({ pinned_speakers: targets }, { merge: true });
       await setSpotlight(room, targets); // mirror to Redis for late joiners
       await sendToRoom(room, { t: "spotlight", targets });
@@ -138,8 +192,13 @@ export async function POST(req: Request) {
     }
 
     case "promote_subhost": {
+      // Only the host mint co-hosts — a co-host must never grow the staff.
+      const ownerErr2 = requireRoomOwner();
+      if (ownerErr2) return ownerErr2;
       if (!target) return NextResponse.json({ error: "target_required" }, { status: 400 });
-      await roomDoc.ref.set({ subhosts: [...(roomData?.subhosts || []), target] }, { merge: true });
+      // Dedupe — promoting twice must not grow the array.
+      const subhosts = [...new Set([...(roomData.subhosts || []), target])];
+      await roomDoc.ref.set({ subhosts }, { merge: true });
       const staffSet = new Set<string>([roomData?.hostEmail || "", ...(roomData?.subhosts || []), target].filter(Boolean) as string[]);
       await setStaff(room, [...staffSet]).catch(() => {});
       // Release their one-device slot so they can reconnect with the new role.
@@ -153,7 +212,10 @@ export async function POST(req: Request) {
 
     case "move_breakout": {
       const targets = (body.payload?.targets as string[]) || (target ? [target] : []);
-      const n = Number(body.payload?.n || 1);
+      const hostErr = protectHost(targets);
+      if (hostErr) return hostErr;
+      const rawN = Number(body.payload?.n);
+      const n = Number.isInteger(rawN) && rawN >= 1 && rawN <= 99 ? rawN : 1;
       const breakout = breakoutRoom(room, n);
       for (const t of targets) {
         const token = await createToken({
@@ -179,6 +241,63 @@ export async function POST(req: Request) {
       return NextResponse.json({ ok: true, breakout });
     }
 
+    case "go_live": {
+      const ownerErr = requireRoomOwner();
+      if (ownerErr) return ownerErr;
+      if (roomData?.liveStream?.active && roomData.liveStream.egressId) {
+        return NextResponse.json({ error: "already_streaming" }, { status: 409 });
+      }
+      // Platform one-click: the ingest URL (incl. stream key) lives in the
+      // server's .env — the host never pastes or sees it. "custom" keeps the
+      // paste-your-own-RTMP escape hatch.
+      const platform = String(body.payload?.platform || "").trim();
+      let url = "";
+      if (platform === "youtube") url = (process.env.YOUTUBE_RTMP_URL || "").trim();
+      else if (platform === "facebook") url = (process.env.FACEBOOK_RTMP_URL || "").trim();
+      else if (platform === "custom") url = String(body.payload?.url || "").trim();
+      if (!/^rtmps?:\/\//i.test(url) || url.length > 600) {
+        return NextResponse.json(
+          {
+            error: platform === "custom" ? "bad_stream_url" : "not_configured",
+            detail:
+              platform === "custom"
+                ? "Enter a valid rtmp:// ingest URL."
+                : `Server admin must set ${platform === "youtube" ? "YOUTUBE_RTMP_URL" : "FACEBOOK_RTMP_URL"} in .env`,
+          },
+          { status: platform === "custom" ? 400 : 503 }
+        );
+      }
+      // Speaker layout, audio + video, pushed straight to the platform's
+      // RTMP ingest. The key stays inside egress — never persisted.
+      const info = await egressClient().startRoomCompositeEgress(
+        room,
+        new StreamOutput({ protocol: StreamProtocol.RTMP, urls: [url] }),
+        { layout: "speaker" }
+      );
+      await roomDoc.ref.set(
+        { liveStream: { active: true, egressId: info.egressId, platform, startedAt: Date.now() } },
+        { merge: true }
+      );
+      console.log(`[go_live] ${room} → ${platform} by ${user.email} (egress ${info.egressId})`);
+      await sendToRoom(room, { t: "streaming", active: true, platform });
+      return NextResponse.json({ ok: true, platform });
+    }
+
+    case "stop_live": {
+      const ownerErr = requireRoomOwner();
+      if (ownerErr) return ownerErr;
+      const egressId = roomData?.liveStream?.egressId;
+      if (roomData?.liveStream?.active && egressId) {
+        await egressClient().stopEgress(egressId).catch((e: unknown) => {
+          console.error(`[stop_live] stopEgress failed for ${room}:`, e);
+        });
+      }
+      await roomDoc.ref.set({ liveStream: { active: false } }, { merge: true });
+      console.log(`[stop_live] ${room} by ${user.email}`);
+      await sendToRoom(room, { t: "streaming", active: false });
+      return NextResponse.json({ ok: true });
+    }
+
     case "set_flags": {
       const flags: Record<string, unknown> = {};
       if (typeof body.payload?.autoMute === "boolean") flags.autoMute = body.payload.autoMute;
@@ -202,6 +321,8 @@ export async function POST(req: Request) {
 
     case "allow_share": {
       if (!target) return NextResponse.json({ error: "target_required" }, { status: 400 });
+      const hostErr = protectHost([target]);
+      if (hostErr) return hostErr;
       const allowed = body.payload?.allowed !== false;
       const cur = new Set(roomData?.shareOk || []);
       if (allowed) cur.add(target);
@@ -216,6 +337,8 @@ export async function POST(req: Request) {
 
     case "set_guest": {
       if (!target) return NextResponse.json({ error: "target_required" }, { status: 400 });
+      const hostErr = protectHost([target]);
+      if (hostErr) return hostErr;
       const guests = new Set(roomData?.guests || []);
       if (body.payload?.guest === false) guests.delete(target);
       else guests.add(target);
@@ -228,6 +351,12 @@ export async function POST(req: Request) {
     }
 
     case "end_class": {
+      // Stop an active public stream FIRST — the platform must see a clean
+      // RTMP end, not a dead connection.
+      if (roomData?.liveStream?.active && roomData.liveStream.egressId) {
+        await egressClient().stopEgress(roomData.liveStream.egressId).catch(() => {});
+        await roomDoc.ref.set({ liveStream: { active: false } }, { merge: true });
+      }
       // Stop an active recording FIRST so the MP3 finalizes before the room dies.
       const rec = roomData?.recording;
       if (rec?.active && rec.egressId) {
@@ -235,17 +364,23 @@ export async function POST(req: Request) {
         await roomDoc.ref.set({ recording: { active: false } }, { merge: true });
         await sendToRoom(room, { t: "recording", active: false, detail: "Recording saved — class ended" });
       }
-      // Archive the room's ephemeral state into ONE Firestore doc: chat
-      // transcript (Redis), camera accounting (Redis, cron-sampled), and the
-      // exact webhook join/leave rows (LiveSessions). Always written — a
-      // chat-less class still needs its attendance report.
-      const chatLog = await drainRoomState(room).catch(() => [] as unknown[]);
-      const camStats = await drainCamStats(room).catch(() => ({}) as Record<string, unknown>);
-      const sessSnap = await db
-        .collection(COL.liveSessions)
-        .where("room", "==", room)
-        .get()
-        .catch(() => null);
+      // READ the ephemeral state first, write the archive, and only wipe
+      // Redis once the write succeeded — a transient Firestore error must
+      // never permanently destroy the transcript or camera accounting.
+      const [chatLog, camStats, sessSnap] = await Promise.all([
+        readChatLog(room),
+        readCamStats(room),
+        db.collection(COL.liveSessions).where("room", "==", room).get().catch(() => null),
+      ]);
+      // Anyone still kicked out when the class ends — close their kicked-time
+      // clock now, or the report under-counts their time out.
+      const endNow = Date.now();
+      Object.values(camStats).forEach((s) => {
+        if (s.kickedAt) {
+          s.kickedMs = (s.kickedMs || 0) + Math.max(0, endNow - s.kickedAt);
+          s.kickedAt = 0;
+        }
+      });
       const sessions: Record<string, unknown> = {};
       (sessSnap?.docs || []).forEach((d) => {
         const s = d.data() as {
@@ -272,24 +407,34 @@ export async function POST(req: Request) {
         };
       });
       void dropRoster(roomData?.batchId || "");
+      // JSON round-trip strips any undefined the drains may have let through —
+      // Firestore rejects the WHOLE write on a single undefined field.
+      const archive = JSON.parse(
+        JSON.stringify({
+          room,
+          batchId: roomData?.batchId || "",
+          archivedBy: user.email,
+          startedAt: roomData?.createdAt || 0,
+          endedAt: Date.now(),
+          messageCount: chatLog.length,
+          chat: chatLog,
+          camStats,
+          sessions,
+        })
+      );
       await db
         .collection("ClassArchive")
         .doc(room)
-        .set(
-          {
-            room,
-            batchId: roomData?.batchId || "",
-            archivedBy: user.email,
-            startedAt: roomData?.createdAt || 0,
-            endedAt: Date.now(),
-            messageCount: chatLog.length,
-            chat: chatLog,
-            camStats,
-            sessions,
-          },
-          { merge: true }
-        )
-        .catch(() => {});
+        .set(archive, { merge: true })
+        .then(() => {
+          // Archive landed — now safe to drain Redis.
+          return Promise.all([wipeRoomState(room), wipeCamStats(room)]);
+        })
+        .catch((e: unknown) => {
+          // NEVER silent — a failed archive is a lost attendance report.
+          // Redis state is left intact for a manual end_class retry.
+          console.error(`[end_class] ARCHIVE WRITE FAILED for ${room}:`, e);
+        });
       console.log(
         `[end_class] archived ${room}: ${chatLog.length} chat, ${Object.keys(camStats).length} camera rows, ${Object.keys(sessions).length} sessions`
       );
@@ -334,6 +479,7 @@ function stateSnapshotWith(fd: RoomDoc) {
     shareOk: fd.shareOk || [],
     spotlight: fd.pinned_speakers || [],
     recording: fd.recording?.active || false,
+    streaming: fd.liveStream?.active === true,
     flags: {
       autoMute: fd.autoMute === true,
       allowUnmute: fd.allowUnmute === true,

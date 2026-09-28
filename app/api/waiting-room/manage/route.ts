@@ -3,6 +3,7 @@ import { adminDb, isHost } from "@/lib/firebase-admin";
 import { requireUser } from "@/lib/api-auth";
 import { createToken } from "@/lib/livekit";
 import { wrPublish } from "@/lib/realtime";
+import { clearKickBlock } from "@/lib/kick-block";
 import { COL, type RoomDoc, type WaitingRoomDoc } from "@/lib/types";
 
 /**
@@ -76,6 +77,9 @@ export async function POST(req: Request) {
 
     // admit
     const identity = data.email || data.guestId || `guest_${body.reqId}`;
+    // The host's admit lifts the cron denylist — otherwise the next cron pass
+    // would eject the freshly-admitted person (held-JWT protection).
+    await clearKickBlock(data.room, identity);
     // Guests are real participants now: same mic/camera/chat abilities as
     // students, but exempt from the camera rule (role "guest"). A re-knocked
     // STUDENT (type "student") re-enters as a student — camera rule included.
