@@ -130,6 +130,13 @@ export default function VideoRoom({ auth, room, batchId }: { auth: RoomAuth; roo
   }, [room, batchId, applyTokenResponse]);
   const authEffective = useMemo(() => ({ ...auth, ...authRefresh }), [auth, authRefresh]);
 
+  // Connection lost (refresh race, network blip): a class member must land
+  // BACK IN THE CLASS, never on another page. The room page's server gates
+  // re-admit on reload — so auto-reload a few times, then ask for a click.
+  const [connLost, setConnLost] = useState<{ tries: number } | null>(null);
+  const classEndedRef = useRef(classEnded);
+  classEndedRef.current = classEnded;
+
   useEffect(() => {
     if (classEnded && auth.role === "host") {
       window.location.replace("/admin");
@@ -166,18 +173,47 @@ export default function VideoRoom({ auth, room, batchId }: { auth: RoomAuth; roo
   }
 
   return (
-    <LiveKitRoom
-      key={token}
-      room={roomObj}
-      token={token}
-      serverUrl={auth.url || process.env.NEXT_PUBLIC_LIVEKIT_URL}
-      connectOptions={{ autoSubscribe: true }}
-      audio={authEffective.role !== "listener" && !authEffective.startMuted}
-      video={authEffective.role !== "listener"}
+    <>
+      <LiveKitRoom
+        key={token}
+        room={roomObj}
+        token={token}
+        serverUrl={auth.url || process.env.NEXT_PUBLIC_LIVEKIT_URL}
+        connectOptions={{ autoSubscribe: true }}
+        audio={authEffective.role !== "listener" && !authEffective.startMuted}
+        video={authEffective.role !== "listener" && authEffective.role !== "guest"}
+        onConnected={() => {
+          // Back in the class — clear the rejoin loop-guard + left flag.
+          try {
+            sessionStorage.removeItem("pc_rejoin_tries");
+            sessionStorage.removeItem("pc_left_intentional");
+          } catch {}
+          setConnLost(null);
+        }}
       onDisconnected={() => {
         // A camera-rule kick keeps the student on the waiting screen — the
         // disconnect is expected, do not bounce them to the home page.
-        if (!classEnded && !cameraKickedRef.current) window.location.href = "/?left=1";
+        if (classEndedRef.current || cameraKickedRef.current) return;
+        // Intentional leave/end navigates away — never "rejoin" that.
+        try {
+          if (sessionStorage.getItem("pc_left_intentional")) {
+            sessionStorage.removeItem("pc_left_intentional");
+            return;
+          }
+        } catch {}
+        // A class member must land back IN THE CLASS, never on another page:
+        // auto-reload (the room page's server gates re-admit) with a
+        // loop-guard so a dead connection can't reload forever.
+        setConnLost(null);
+        let tries = 0;
+        try {
+          tries = Number(sessionStorage.getItem("pc_rejoin_tries") || "0") + 1;
+          sessionStorage.setItem("pc_rejoin_tries", String(tries));
+        } catch {}
+        setConnLost({ tries });
+        if (tries <= 3) {
+          setTimeout(() => window.location.reload(), 1200);
+        }
       }}
       onError={(err) => console.error("[room] connection error", err)}
       className="h-screen w-screen"
@@ -197,9 +233,32 @@ export default function VideoRoom({ auth, room, batchId }: { auth: RoomAuth; roo
             batchId
           )}&authtoken=1`;
         }}
-        onCameraKicked={(reqId: string) => setCameraKicked({ reqId })}
+        onCameraKicked={(reqId: string) => {
+          // Readmission resets AV to entry defaults (mic OFF for everyone) —
+          // clear the saved mic/camera state so the restore can't bring the
+          // old mic state back.
+          try {
+            sessionStorage.removeItem(`pc_av_${room}`);
+          } catch {}
+          setCameraKicked({ reqId });
+        }}
       />
-    </LiveKitRoom>
+      </LiveKitRoom>
+      {connLost && (
+        <div className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-white/95 px-6 text-center">
+          <img src="/logo.png" alt="Gauravani Institute" className="h-14 w-14 rounded-full shadow ring-4 ring-orange-100" />
+          <p className="text-base font-semibold text-slate-900">Connection lost</p>
+          <p className="text-sm text-slate-500">
+            {connLost.tries <= 3 ? "Rejoining the class…" : ""}
+          </p>
+          {connLost.tries > 3 && (
+            <button className="btn-primary mt-2 px-5 py-2" onClick={() => window.location.reload()}>
+              Rejoin class
+            </button>
+          )}
+        </div>
+      )}
+    </>
   );
 }
 
@@ -226,12 +285,38 @@ function RoomContent({
 }) {
   const isStaff = auth.role === "host" || auth.role === "subhost";
   const isListener = auth.role === "listener";
+  const isGuest = auth.role === "guest";
   const { localParticipant } = useLocalParticipant();
   const participants = useParticipants();
   const { user } = useFirebaseUser();
 
-  const [micOn, setMicOn] = useState(!isListener && !auth.startMuted);
-  const [camOn, setCamOn] = useState(!isListener);
+  // AV state restore: refreshing the page must bring back the mic/camera the
+  // person had. sessionStorage per tab (just toggle booleans — no tokens).
+  // Readmission (camera/host kick) CLEARS it: every entry is muted again.
+  const avKey = `pc_av_${room}`;
+  const loadAv = (): { mic?: boolean; cam?: boolean } => {
+    try {
+      return JSON.parse(sessionStorage.getItem(avKey) || "{}");
+    } catch {
+      return {};
+    }
+  };
+  const saveAv = (patch: { mic?: boolean; cam?: boolean }) => {
+    try {
+      sessionStorage.setItem(avKey, JSON.stringify({ ...loadAv(), ...patch }));
+    } catch {}
+  };
+  const savedAv = loadAv();
+  const [micOn, setMicOn] = useState(
+    () =>
+      savedAv.mic !== undefined
+        ? savedAv.mic && (isStaff || auth.flags?.allowUnmute !== false)
+        : !isListener && !auth.startMuted
+  );
+  // Guests are listeners: no camera by default (and no attendance/kick rules).
+  const [camOn, setCamOn] = useState(
+    () => (savedAv.cam !== undefined ? savedAv.cam : !isListener && !isGuest)
+  );
   const [handUp, setHandUp] = useState(false);
   const [tab, setTab] = useState<"none" | "participants" | "chat" | "waiting">("none");
   const [view, setView] = useState<"gallery" | "speaker">("gallery");
@@ -325,7 +410,7 @@ function RoomContent({
     if (!roomObj || !user) return;
     let cancelled = false;
     (async () => {
-      const res = await api(`/api/room/state?room=${encodeURIComponent(room)}`);
+      const res = await api(`/api/room/state?room=${encodeURIComponent(room)}`, { method: "GET" });
       if (cancelled || !res.ok || !res.data) {
         if (!cancelled && !res.ok) console.warn("[room] state fetch failed", res.status, res.data);
         return;
@@ -564,6 +649,7 @@ function RoomContent({
     const next = !micOn;
     await lp.setMicrophoneEnabled(next);
     setMicOn(next);
+    saveAv({ mic: next });
   };
   const toggleCam = async () => {
     const lp = localParticipant;
@@ -571,6 +657,7 @@ function RoomContent({
     const next = !camOn;
     await lp.setCameraEnabled(next);
     setCamOn(next);
+    saveAv({ cam: next });
   };
   const toggleShare = async () => {
     const lp = localParticipant as LocalParticipant | undefined;
@@ -650,11 +737,18 @@ function RoomContent({
     };
   }, [isStaff, room]);
 
-  // Optimistic admit/deny — the row vanishes instantly; server corrects.
+  // Optimistic admit/deny — the row vanishes instantly; on failure the
+  // server's list is re-fetched AT ONCE so the card returns immediately
+  // (never silently swallowed — a lost admit must be visible to retry).
   const handleWaitingAct = useCallback(
     async (action: "admit" | "deny", reqId: string) => {
       setWaitingItems((w) => w.filter((x) => x.id !== reqId));
-      await api("/api/waiting-room/manage", { body: { action, room, reqId } });
+      const res = await api("/api/waiting-room/manage", { body: { action, room, reqId } });
+      if (!res.ok) {
+        console.warn(`[waiting] ${action} failed (${res.status}) — refreshing list`);
+        const list = await api("/api/waiting-room/manage", { body: { action: "list", room } });
+        if (list.ok && Array.isArray(list.data?.items)) setWaitingItems(list.data.items);
+      }
     },
     [room]
   );
@@ -701,12 +795,11 @@ function RoomContent({
     <div className="room-root flex flex-col bg-white">
       <header className="room-header">
         <div className="flex min-w-0 items-center gap-3">
-          <span
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-sm font-bold text-white"
-            style={{ backgroundColor: "hsl(var(--brand))" }}
-          >
-            PC
-          </span>
+          <img
+            src="/logo.png"
+            alt="Gauravani Institute"
+            className="h-8 w-8 shrink-0 rounded-full"
+          />
           <div className="min-w-0">
             <h1 className="truncate text-sm font-semibold leading-tight text-slate-900">
               {auth.batchName || room}
@@ -1153,6 +1246,7 @@ function RoomContent({
                 className="w-full rounded-lg px-3 py-2.5 text-left text-sm font-medium text-red-600 hover:bg-red-50"
                 onClick={async () => {
                   setLeaveMenu(false);
+                  try { sessionStorage.setItem("pc_left_intentional", "1"); } catch {}
                   // end_class archives everything server-side (chat, camera
                   // stats, sessions) — the client no longer writes a shallow
                   // ClassArchive doc first (that race broke reports).
@@ -1170,6 +1264,7 @@ function RoomContent({
                 className="w-full rounded-lg px-3 py-2.5 text-left text-sm text-slate-700 hover:bg-slate-100"
                 onClick={() => {
                   setLeaveMenu(false);
+                  try { sessionStorage.setItem("pc_left_intentional", "1"); } catch {}
                   window.location.href = "/?left=1";
                 }}
               >
@@ -1179,7 +1274,13 @@ function RoomContent({
           ) : null}
           <button
             className="ctl-leave flex items-center gap-2"
-            onClick={() => (isStaff ? setLeaveMenu((v) => !v) : (window.location.href = "/?left=1"))}
+            onClick={() => {
+              if (isStaff) setLeaveMenu((v) => !v);
+              else {
+                try { sessionStorage.setItem("pc_left_intentional", "1"); } catch {}
+                window.location.href = "/?left=1";
+              }
+            }}
           >
             <IconLeave className="h-4 w-4" />
             {isStaff ? "End" : "Leave"}

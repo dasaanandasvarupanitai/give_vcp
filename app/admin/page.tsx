@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import ClientOnly from "@/components/ClientOnly";
 import { useRouter } from "next/navigation";
-import { api, idToken, signInWithGoogle, storeToken, useFirebaseUser } from "@/lib/client-auth";
+import { api, idToken, signInWithGoogle, useFirebaseUser } from "@/lib/client-auth";
 import { IconMic, IconSearch } from "@/components/Icons";
 
 interface Batch {
@@ -17,11 +17,6 @@ interface Batch {
 interface LiveRoom {
   roomName: string;
   batchId?: string;
-}
-interface Student {
-  id: string;
-  email: string;
-  name?: string;
 }
 interface Recording {
   name: string;
@@ -46,8 +41,6 @@ function AdminHomeInner() {
   const [isHost, setIsHost] = useState<boolean | null>(null);
   const [batches, setBatches] = useState<Batch[]>([]);
   const [liveRooms, setLiveRooms] = useState<LiveRoom[]>([]);
-  const [selectedBatch, setSelectedBatch] = useState("");
-  const [students, setStudents] = useState<Student[]>([]);
   const [links, setLinks] = useState<Record<string, string>>({});
   const [msg, setMsg] = useState("");
   const [recordings, setRecordings] = useState<Recording[]>([]);
@@ -109,20 +102,16 @@ function AdminHomeInner() {
     loadAll();
   }, [loading, user, loadAll]);
 
-  const toggleRoster = useCallback(
-    async (batchId: string) => {
-      if (selectedBatch === batchId) {
-        setSelectedBatch("");
-        setStudents([]);
-        return;
-      }
-      setSelectedBatch(batchId);
-      setStudents([]);
-      const res = await api(`/api/admin?batch=${encodeURIComponent(batchId)}`, { method: "GET" });
-      if (res.ok) setStudents(res.data.students || []);
-    },
-    [selectedBatch]
-  );
+  // Returning to this tab (e.g. after teaching) must show the current state —
+  // the server refreshes its snapshot on class start/end; this just re-reads it.
+  useEffect(() => {
+    if (loading || !user) return;
+    const onVis = () => {
+      if (document.visibilityState === "visible") loadAll();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, [loading, user, loadAll]);
 
   const startClass = async (batchId: string) => {
     setStarting(batchId);
@@ -145,7 +134,6 @@ function AdminHomeInner() {
       return;
     }
     if (res.ok) {
-      storeToken(room, res.data);
       router.push(`/room/${encodeURIComponent(room)}?batch=${encodeURIComponent(batchId)}&authtoken=1`);
     }
   };
@@ -166,9 +154,7 @@ function AdminHomeInner() {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-slate-50">
         <div className="card w-full max-w-sm space-y-4 p-8 text-center">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-orange-500 to-rose-500 text-lg font-bold text-white">
-            PC
-          </div>
+          <img src="/logo.png" alt="Gauravani Institute" className="mx-auto h-12 w-12 rounded-full" />
           <p className="text-sm text-slate-500">Sign in with your teacher account to open the console.</p>
           <button className="btn-primary w-full py-2.5" onClick={() => signInWithGoogle()}>
             Continue with Google
@@ -194,11 +180,9 @@ function AdminHomeInner() {
       {/* Top bar */}
       <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/90 shadow-sm backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center gap-3 px-6 py-3">
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-orange-500 to-rose-500 text-sm font-bold text-white shadow">
-            PC
-          </span>
+          <img src="/logo.png" alt="Gauravani Institute" className="h-9 w-9 rounded-full shadow" />
           <div className="min-w-0">
-            <p className="truncate text-sm font-semibold text-slate-900">Proctored Classroom</p>
+            <p className="truncate text-sm font-semibold text-slate-900">Gauravani Institute</p>
             <p className="hidden text-xs text-slate-400 sm:block">Teacher console</p>
           </div>
           <div className="ml-auto flex items-center gap-3">
@@ -315,47 +299,17 @@ function AdminHomeInner() {
                     <button
                       className="btn-primary px-3 py-1.5 text-xs"
                       disabled={starting === b.batchId}
-                      onClick={() => startClass(b.batchId)}
+                      onClick={() =>
+                        b.currentRoom ? enterAsHost(b.currentRoom, b.batchId) : startClass(b.batchId)
+                      }
                     >
-                      {starting === b.batchId ? "Starting…" : b.currentRoom ? "New class" : "Start class"}
-                    </button>
-                    {b.currentRoom && (
-                      <button className="btn-secondary px-3 py-1.5 text-xs" onClick={() => enterAsHost(b.currentRoom!, b.batchId)}>
-                        Enter as host
-                      </button>
-                    )}
-                    <Link className="btn-secondary px-3 py-1.5 text-xs" href={`/join?batch=${encodeURIComponent(b.batchId)}`}>
-                      Join link
-                    </Link>
-                    <button className="btn-secondary px-3 py-1.5 text-xs" onClick={() => toggleRoster(b.batchId)}>
-                      {selectedBatch === b.batchId ? "Hide roster" : "Roster"}
+                      {starting === b.batchId
+                        ? "Starting…"
+                        : b.currentRoom
+                          ? "Join class"
+                          : "Start class"}
                     </button>
                   </div>
-                  {selectedBatch === b.batchId && (
-                    <div className="border-t border-slate-100 bg-slate-50/70 px-4 py-3">
-                      <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-                        Roster — {students.length} active enrollments
-                      </p>
-                      <div className="grid max-h-56 gap-1 overflow-y-auto sm:grid-cols-2">
-                        {students.map((s) => (
-                          <div
-                            key={s.id}
-                            className="flex items-center gap-2 truncate rounded-md bg-white px-2.5 py-1.5 text-xs text-slate-700 shadow-sm"
-                          >
-                            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-slate-200 text-[9px] font-bold text-slate-600">
-                              {initials(s.name || s.email)}
-                            </span>
-                            <span className="truncate">
-                              <span className="font-medium">{s.name || "—"}</span>
-                              <span className="text-slate-400"> · {s.email || "no email"}</span>
-                            </span>
-                          </div>
-                        ))}
-                        {students.length === 0 && <p className="text-xs text-slate-400">No active enrollments.</p>}
-                      </div>
-                      <p className="mt-2 text-[10px] text-slate-400">Batch ID: {b.batchId}</p>
-                    </div>
-                  )}
                 </div>
               );
             })}

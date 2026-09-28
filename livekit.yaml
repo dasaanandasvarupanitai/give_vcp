@@ -19,3 +19,9 @@ logging:
   level: debug
 redis:
   address: redis:6379
+
+room:
+  # A refresh or a dropped host connection must never close the class:
+  # an empty room stays open 30 min, so the recording egress survives and
+  # the host can rejoin. Only end_class ends the class for real.
+  empty_timeout: 1800

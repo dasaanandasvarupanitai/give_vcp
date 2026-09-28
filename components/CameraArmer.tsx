@@ -9,7 +9,7 @@ import { IconVideo, IconVideoOff } from "./Icons";
  * locally (getUserMedia), tells the server, and the server auto-admits —
  * the student returns to class automatically, camera live.
  */
-export default function CameraArmer({ reqId }: { reqId: string }) {
+export default function CameraArmer({ reqId, room }: { reqId: string; room?: string }) {
   const [state, setState] = useState<"off" | "arming" | "on" | "error">("off");
   const [error, setError] = useState("");
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -36,7 +36,7 @@ export default function CameraArmer({ reqId }: { reqId: string }) {
         await videoRef.current.play().catch(() => {});
       }
       setState("on");
-      const res = await api("/api/waiting-room/camera", { body: { reqId } });
+      const res = await api("/api/waiting-room/camera", { body: { reqId, room } });
       if (!res.ok) {
         setError(res.data?.error || "Could not notify the host.");
       }

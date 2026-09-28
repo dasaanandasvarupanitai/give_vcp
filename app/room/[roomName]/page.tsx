@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import VideoRoom, { type RoomAuth } from "@/components/VideoRoom";
-import { api, storeToken } from "@/lib/client-auth";
+import { api } from "@/lib/client-auth";
 
 export default function RoomPage() {
   const params = useParams<{ roomName: string }>();
@@ -18,7 +18,8 @@ export default function RoomPage() {
     let cancelled = false;
     (async () => {
       // The SERVER decides entry: session cookie + readmission gate.
-      const res = await api(`/api/room-session?room=${encodeURIComponent(room)}`);
+      // method GET is required — api() defaults to POST, this route is GET-only.
+      const res = await api(`/api/room-session?room=${encodeURIComponent(room)}`, { method: "GET" });
       console.log(`[room] session gate -> ${res.status}`);
       if (cancelled) return;
       const d = res.data as Record<string, unknown> | null;
@@ -59,7 +60,6 @@ export default function RoomPage() {
         if (cancelled) return;
         if (t.ok && t.data && typeof t.data.token === "string") {
           console.log("[room] entered via token gate");
-          storeToken(room, t.data);
           setAuth({ ...(t.data as RoomAuth), identity: ((t.data as Record<string, unknown>).identity as string) || "" });
           setChecked(true);
         } else {

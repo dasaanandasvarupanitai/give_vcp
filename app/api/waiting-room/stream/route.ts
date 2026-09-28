@@ -11,6 +11,7 @@ import { COL, type WaitingRoomDoc } from "@/lib/types";
 export const dynamic = "force-dynamic";
 
 import { onWaitingRoomChange } from "@/lib/waiting-room-events";
+import { dedupeNewestPerIdentity } from "@/lib/waiting-list";
 
 async function listFor(room: string) {
   const snap = await adminDb()
@@ -18,9 +19,11 @@ async function listFor(room: string) {
     .where("room", "==", room)
     .where("status", "==", "waiting")
     .get();
-  return snap.docs
-    .map((d) => ({ id: d.id, ...(d.data() as WaitingRoomDoc) }))
-    .sort((a, b) => a.requestedAt - b.requestedAt);
+  // ONE card per person — identical to the manage:list action, so the SSE
+  // push can never resurrect a duplicate the REST poll removed.
+  return dedupeNewestPerIdentity(
+    snap.docs.map((d) => ({ id: d.id, ...(d.data() as WaitingRoomDoc) }))
+  ).reverse(); // oldest first — fair queue order
 }
 
 export async function GET(req: Request) {

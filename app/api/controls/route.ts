@@ -9,6 +9,7 @@ import { dropRoster } from "@/lib/roster-cache";
 import { setStaff } from "@/lib/room-state";
 import { wrPublish } from "@/lib/realtime";
 import { createSession, indexSession, revokeRoomSession } from "@/lib/room-sessions";
+import { refreshAdminSnapshot } from "@/lib/portal";
 import { StreamOutput, StreamProtocol, TrackType } from "livekit-server-sdk";
 import { breakoutRoom, COL, type RoomDoc, type WaitingRoomDoc } from "@/lib/types";
 
@@ -439,6 +440,8 @@ export async function POST(req: Request) {
         `[end_class] archived ${room}: ${chatLog.length} chat, ${Object.keys(camStats).length} camera rows, ${Object.keys(sessions).length} sessions`
       );
       await roomDoc.ref.set({ isLive: false, endedAt: Date.now() }, { merge: true });
+      // Admin snapshot must flip back to "Start class" immediately.
+      await refreshAdminSnapshot().catch((e) => console.error("[end_class] snapshot refresh failed:", e));
       // Release every waiting ticket (guests + camera-kicked students) —
       // nobody stays stranded on a waiting screen after the class ends.
       const openTickets = await db

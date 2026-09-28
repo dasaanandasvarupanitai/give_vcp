@@ -181,6 +181,7 @@ export async function POST(req: Request) {
     }
   }
   const ref = await db.collection(COL.waitingRoom).add(doc);
+  console.log(`[wr] KNOCK create reqId=${ref.id} identity=${email || guestId} room=${room} reason=${doc.reason} name="${name}"`);
   notifyWaitingRoomChange(room); // instant push to the host's SSE stream
   const res = NextResponse.json({ reqId: ref.id, type: doc.type, guestId });
   if (guestId) {

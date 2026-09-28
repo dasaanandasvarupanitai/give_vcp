@@ -5,6 +5,7 @@ import { createToken } from "@/lib/livekit";
 import { wrPublish } from "@/lib/realtime";
 import { clearKickBlock } from "@/lib/kick-block";
 import { COL, type RoomDoc, type WaitingRoomDoc } from "@/lib/types";
+import { dedupeNewestPerIdentity } from "@/lib/waiting-list";
 
 /**
  * POST /api/waiting-room/manage { action: list|admit|deny, room, reqId? }
@@ -45,17 +46,19 @@ export async function POST(req: Request) {
       .where("room", "==", room)
       .where("status", "==", "waiting")
       .get();
-    const items = snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as WaitingRoomDoc) }))
-      .sort((a, b) => a.requestedAt - b.requestedAt);
+    // ONE card per person (shared helper — the SSE feed uses the same rule).
+    const deduped = dedupeNewestPerIdentity(
+      snap.docs.map((d) => ({ id: d.id, ...(d.data() as WaitingRoomDoc) }))
+    );
     // Purge bot tickets (old egress-kick garbage).
-    const strays = items.filter((i) => (i.email || i.name || "").startsWith("EG_"));
+    const strays = deduped.filter((i) => (i.email || i.name || "").startsWith("EG_"));
     if (strays.length) {
       const b = db.batch();
       strays.forEach((i) => b.delete(db.collection(COL.waitingRoom).doc(i.id)));
       await b.commit().catch(() => {});
     }
-    const clean = strays.length ? items.filter((i) => !strays.includes(i)) : items;
+    const clean = strays.length ? deduped.filter((i) => !strays.includes(i)) : deduped;
+    clean.reverse(); // oldest request first — fair queue order
     return NextResponse.json({ items: clean });
   }
 
@@ -70,6 +73,7 @@ export async function POST(req: Request) {
     }
 
     if (body.action === "deny") {
+      console.log(`[wr] DENY reqId=${body.reqId} identity=${data.email || data.guestId} room=${data.room} by=${user.email}`);
       await ref.update({ status: "denied" });
       wrPublish(`wr:${body.reqId}`, "changed");
       return NextResponse.json({ ok: true, status: "denied" });
@@ -94,6 +98,7 @@ export async function POST(req: Request) {
     });
     await ref.update({ status: "admitted", token, role });
     wrPublish(`wr:${body.reqId}`, "changed");
+    console.log(`[wr] ADMIT reqId=${body.reqId} identity=${identity} room=${data.room} role=${role} by=${user.email}`);
     // Host admission overrides any camera-kick block for this person in this
     // class: end older waiting/denied kick tickets so the entry gates let
     // them through. (Deny still blocks — until the host admits.)

@@ -4,7 +4,7 @@ import { Suspense, useCallback, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import ClientOnly from "@/components/ClientOnly";
 import WaitingView from "@/components/WaitingView";
-import { api, storeToken, useFirebaseUser } from "@/lib/client-auth";
+import { api, useFirebaseUser } from "@/lib/client-auth";
 
 /**
  * /join?batch=BatchA   — permanent batch link
@@ -53,10 +53,8 @@ function JoinInner() {
     async (room: string, batch: string) => {
       const res = await api("/api/token", { body: { room, batchId: batch } });
       if (res.ok) {
-        // Primary entry = HttpOnly session cookie. The local copy is a
-        // FALLBACK for browsers where the cookie path misbehaves; server
-        // gates (token route + webhook bounce) still protect the class.
-        storeToken(room, res.data);
+        // Entry credential = the rsid HttpOnly session cookie set by this
+        // response. Nothing token-like is kept in the browser.
         enterRoom(room, batch);
         return true;
       }
@@ -149,7 +147,7 @@ function JoinInner() {
       setPhase("error");
       return;
     }
-    setMessage("You're not on this batch's roster. The host can admit you.");
+    setMessage("You're not a batch student. The host will verify your guest listener identity and admit you.");
     await knock(room, effBatch, info.name || user.displayName || "Guest");
   }, [user, batchId, roomParam, router, fetchToken, knock]);
 
@@ -173,16 +171,14 @@ function JoinInner() {
 
   if (phase === "waiting" && waiting) {
     return (
-      <div className="mx-auto max-w-2xl p-6">
-        {message && <p className="mb-4 text-center text-sm text-amber-400">{message}</p>}
-        <WaitingView
-          reqId={waiting.reqId}
-          guestId={waiting.guestId}
-          room={waiting.room}
-          forceArmer={kickReason === "camera_off"}
-          onReknock={reknock}
-        />
-      </div>
+      <WaitingView
+        reqId={waiting.reqId}
+        guestId={waiting.guestId}
+        room={waiting.room}
+        note={message}
+        forceArmer={kickReason === "camera_off"}
+        onReknock={reknock}
+      />
     );
   }
 

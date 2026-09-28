@@ -4,177 +4,251 @@ import { requireUser } from "@/lib/api-auth";
 import { createToken } from "@/lib/livekit";
 import { createSession, indexSession, SESSION_COOKIE } from "@/lib/room-sessions";
 import { rateLimit } from "@/lib/rate-limit";
-import { COL, type WaitingRoomDoc } from "@/lib/types";
+import { getBatchById } from "@/lib/portal";
+import { COL, type RoomDoc, type WaitingRoomDoc } from "@/lib/types";
 
 /**
- * GET /api/waiting-room/status?reqId=...&guestId=...
- * Polled by the waiting screen. When the host admits, the backend has already
- * minted a token and stored it on the doc — handed back exactly once.
+ * GET /api/waiting-room/status?reqId=...&room=...
+ * THE waiting screen's poll. Answers "what is THIS PERSON's state in this
+ * room" — resolved by identity (signed-in email, or the guest's HttpOnly
+ * wr_guest cookie), NEVER by a single ticket id. The host's Admit lands on
+ * one specific ticket doc; duplicate knocks may have created siblings; the
+ * waiter may be polling any of them. Identity resolution makes that mismatch
+ * impossible to see: newest ADMITTED ticket for the identity+room wins, then
+ * newest waiting, then denied. One Admit = entry, whichever card was clicked.
  */
+
 export async function GET(req: Request) {
   const url = new URL(req.url);
   const reqId = url.searchParams.get("reqId") || "";
-  const guestId = url.searchParams.get("guestId") || "";
-  if (!reqId) return NextResponse.json({ error: "reqId_required" }, { status: 400 });
+  const qGuest = url.searchParams.get("guestId") || ""; // legacy clients
+  const qRoom = url.searchParams.get("room") || "";
+  if (!reqId && !qRoom) return NextResponse.json({ error: "reqId_required" }, { status: 400 });
 
-  // Polls arrive every few seconds while waiting — cap abuse without
-  // breaking the 3s poll (60/min is 3x the normal cadence). Fail-open.
-  if (!(await rateLimit(`wrstatus:${reqId}`, 60, 60))) {
+  const user = await requireUser(req).catch(() => null);
+  const email = user?.email || "";
+  const cookieGuest =
+    (req.headers.get("cookie") || "")
+      .split(";")
+      .map((c) => c.trim())
+      .find((c) => c.startsWith("wr_guest="))
+      ?.slice(9) || "";
+  const guestId = email ? "" : cookieGuest || qGuest;
+
+  // Polls arrive every 3s while waiting — cap abuse without breaking the
+  // cadence (60/min is 3x normal). Key by whoever is asking. Fail-open.
+  if (!(await rateLimit(`wrstatus:${email || guestId || reqId}`, 60, 60))) {
     return NextResponse.json({ error: "rate_limited" }, { status: 429 });
   }
 
-  const doc = await adminDb().collection(COL.waitingRoom).doc(reqId).get();
-  if (!doc.exists) return NextResponse.json({ status: "not_found" }, { status: 404 });
+  const db = adminDb();
 
-  const data = doc.data() as WaitingRoomDoc;
-  // Guests authenticate their poll with the guestId they were given.
-  if (data.guestId && data.guestId !== guestId) {
-    return NextResponse.json({ error: "forbidden" }, { status: 403 });
+  // ---- Room context: from ?room= or from the legacy reqId doc. ----
+  let room = qRoom;
+  if (!room && reqId) {
+    const d = await db.collection(COL.waitingRoom).doc(reqId).get().catch(() => null);
+    if (d?.exists) room = (d.data() as WaitingRoomDoc).room || "";
   }
-  // STUDENT tickets carry an email — only that Google account may poll it.
-  // A reqId overheard or leaked must not mint someone else's class token.
-  if (data.email) {
-    const user = await requireUser(req);
-    if (!user || user.email !== data.email) {
-      return NextResponse.json({ error: "forbidden" }, { status: 403 });
-    }
-  }
+  if (!room) return NextResponse.json({ status: "not_found" }, { status: 404 });
 
-  // Duplicate-ticket heal: the waiter polls THIS reqId, but the host may
-  // have admitted a sibling ticket for the same person — adopt that decision.
-  if (data.status === "waiting") {
-    const identity = data.email || data.guestId || "";
-    if (identity) {
-      const sibs = await adminDb()
-        .collection(COL.waitingRoom)
-        .where("room", "==", data.room)
-        .where("status", "==", "admitted")
-        .limit(10)
-        .get()
-        .catch(() => null);
-      const twin = sibs?.docs.find((d) => {
-        if (!d.id) return false;
-        const x = d.data() as WaitingRoomDoc;
-        return (x.email || x.guestId || "") === identity && !!x.token;
-      });
-      if (twin) {
-        const xd = twin.data() as WaitingRoomDoc;
-        const token = xd.token || "";
-        await twin.ref.update({ token: "" }).catch(() => {});
-        return NextResponse.json({
-          status: "admitted",
-          room: data.room,
-          role: xd.role || "listener",
-          identity,
-          name: xd.name,
-          token,
-          url: process.env.NEXT_PUBLIC_LIVEKIT_URL,
-        });
-      }
-    }
-  }
+  const identity = email || guestId;
 
-  if (data.status === "admitted") {
-    const role = data.role === "student" ? "student" : "guest";
-    const identity = data.email || data.guestId || "";
-    let token = data.token || "";
-    if (!token) {
-      // Token already consumed (page re-opened, later poll). The host HAS
-      // approved this person for this room — re-mint so one Admit means entry
-      // for the whole class. Never into a dead class, though.
-      const rd = await adminDb()
-        .collection(COL.rooms)
-        .doc(data.room)
-        .get()
-        .catch(() => null);
-      const live = rd?.exists ? (rd.data() as { isLive?: boolean }).isLive !== false : false;
-      if (!live) {
-        return NextResponse.json({
-          status: "ended",
-          batchId: data.batchId || "",
-          type: data.type || "guest",
-        });
-      }
-      // NEVER re-mint over an open camera-kick: if this person currently has
-      // a waiting/denied camera_off ticket, the only way back in is turning
-      // the camera on (auto-readmit) or a fresh host admit. A saved old
-      // ticket id must not become a backdoor. Checked for guests by guestId
-      // too — anonymous guests are kicked by their guest id, not an email.
-      if (data.email || data.guestId) {
-        const kickQuery = data.email
-          ? adminDb()
-              .collection(COL.waitingRoom)
-              .where("email", "==", data.email)
-              .where("room", "==", data.room)
-              .where("reason", "in", ["camera_off", "host_removed"])
-              .limit(10)
-              .get()
-          : adminDb()
-              .collection(COL.waitingRoom)
-              .where("guestId", "==", data.guestId)
-              .where("room", "==", data.room)
-              .where("reason", "in", ["camera_off", "host_removed"])
-              .limit(10)
-              .get();
-        const openKick = await kickQuery.catch(() => null);
-        const blocked = openKick?.docs.some(
-          (d) =>
-            d.id !== doc.id &&
-            ["waiting", "denied"].includes((d.data() as WaitingRoomDoc).status || "")
-        );
-        if (blocked) {
-          console.log(`[wr] re-mint refused, open kick: ${data.email || data.guestId}`);
+  // ---- IDENTITY-KEYED RESOLUTION (the permanent protocol). ----
+  if (identity) {
+    const field = email ? "email" : "guestId";
+    const snap = await db
+      .collection(COL.waitingRoom)
+      .where(field, "==", identity)
+      .where("room", "==", room)
+      .limit(20)
+      .get()
+      .catch(() => null);
+
+    if (snap && !snap.empty) {
+      const docs = snap.docs.map((d) => ({ id: d.id, ref: d.ref, d: d.data() as WaitingRoomDoc }));
+      const byNewest = (a: { d: WaitingRoomDoc }, b: { d: WaitingRoomDoc }) =>
+        (b.d.requestedAt || 0) - (a.d.requestedAt || 0);
+
+      const admitted = docs.filter((x) => x.d.status === "admitted").sort(byNewest)[0];
+      if (admitted) return serveAdmission(req, db, admitted.d, admitted.id, identity, email);
+      const denied = docs.filter((x) => x.d.status === "denied").sort(byNewest)[0];
+      if (denied) {
+        // Class over? Then the deny story is over too — show the farewell.
+        const rd = await db.collection(COL.rooms).doc(room).get().catch(() => null);
+        const live = rd?.exists ? (rd.data() as { isLive?: boolean }).isLive !== false : false;
+        if (!live) {
           return NextResponse.json({
             status: "ended",
-            batchId: data.batchId || "",
-            type: data.type || "guest",
+            batchId: denied.d.batchId || "",
+            type: denied.d.type || "guest",
           });
         }
+        return NextResponse.json({
+          status: "denied",
+          batchId: denied.d.batchId || "",
+          type: denied.d.type || "guest",
+          reason: denied.d.reason || "",
+        });
       }
-      token = await createToken({
-        identity: identity || `guest_${reqId}`,
-        name: data.name || "",
-        room: data.room,
-        role,
-        metadata: { batchId: data.batchId || "", role, email: data.email || "" },
+      const waiting = docs.filter((x) => x.d.status === "waiting").sort(byNewest)[0];
+      if (waiting) {
+        // Dead class: stop the poll, show the farewell — a ticket nobody can
+        // ever admit is a trap (same rule the knock route enforces).
+        const rd = await db.collection(COL.rooms).doc(room).get().catch(() => null);
+        const live = rd?.exists ? (rd.data() as { isLive?: boolean }).isLive !== false : false;
+        if (!live) {
+          return NextResponse.json({
+            status: "ended",
+            batchId: waiting.d.batchId || "",
+            type: waiting.d.type || "guest",
+          });
+        }
+        return NextResponse.json({
+          status: "waiting",
+          batchId: waiting.d.batchId || "",
+          type: waiting.d.type || "guest",
+          reason: waiting.d.reason || "",
+        });
+      }
+      // Only ended/other tickets exist — the waiting story is over.
+      return NextResponse.json({
+        status: "ended",
+        batchId: docs[0].d.batchId || "",
+        type: docs[0].d.type || "guest",
       });
-      console.log(`[wr] re-mint ${identity || reqId} role=${role} room=${data.room}`);
     }
-    // Server-side handoff: token goes into a Redis session + HttpOnly
-    // cookie — plus the legacy raw-token path that guest entry relies on.
-    const sid = await createSession({
-      identity: identity || `guest_${reqId}`,
-      room: data.room,
-      role,
-      token,
-      url: process.env.NEXT_PUBLIC_LIVEKIT_URL,
-      name: data.name || "",
-    });
-    await indexSession(data.room, identity || `guest_${reqId}`, sid).catch(() => {});
-    await doc.ref.update({ token: "" }).catch(() => {});
-    const out = NextResponse.json({
-      status: "admitted",
-      room: data.room,
-      role,
-      identity,
-      name: data.name,
-      token, // legacy handoff — guest fallback entry
-      url: process.env.NEXT_PUBLIC_LIVEKIT_URL,
-    });
-    out.cookies.set(SESSION_COOKIE, sid, {
-      httpOnly: true,
-      sameSite: "lax",
-      path: "/",
-      ...(process.env.NEXT_PUBLIC_APP_URL?.startsWith("https") ? { secure: true } : {}),
-      maxAge: 6 * 60 * 60,
-    });
-    return out;
+    // No tickets for this identity in this room — nothing to wait on yet.
+    return NextResponse.json({ status: "waiting", type: email ? "student" : "guest" });
   }
 
+  // ---- LEGACY PATH: no signed-in user, no guest cookie. A reqId whose doc
+  // matches the guestId query param may still poll (read-only). ----
+  if (!reqId) return NextResponse.json({ error: "reqId_required" }, { status: 400 });
+  const doc = await db.collection(COL.waitingRoom).doc(reqId).get().catch(() => null);
+  if (!doc || !doc.exists) return NextResponse.json({ status: "not_found" }, { status: 404 });
+  const data = doc.data() as WaitingRoomDoc;
+  if (data.guestId && data.guestId !== qGuest) {
+    return NextResponse.json({ error: "forbidden" }, { status: 403 });
+  }
+  if (data.email) {
+    return NextResponse.json({ error: "forbidden" }, { status: 403 });
+  }
   return NextResponse.json({
     status: data.status,
     batchId: data.batchId || "",
     type: data.type || "guest",
     reason: data.reason || "",
   });
+}
+
+/**
+ * Serve an admitted ticket: hand over the stored token once, then re-mint on
+ * later polls (page reloads, resumed tabs) — the host's approval stands for
+ * the whole class. Guards: class must be live; an OPEN camera/host kick
+ * ticket overrides an older admission (only camera-on or a fresh admit wins).
+ */
+async function serveAdmission(
+  req: Request,
+  db: ReturnType<typeof adminDb>,
+  data: WaitingRoomDoc,
+  ticketId: string,
+  identity: string,
+  email: string
+) {
+  const role = data.role === "student" ? "student" : data.type === "student" ? "student" : "guest";
+  // Room policy snapshot — EVERY entry after the host's is muted (startMuted),
+  // and the client needs flags/badge state. Without this the guest's client
+  // ran with no flags: mic on, unmute-gate open, recording badge missing.
+  const rd = await db.collection(COL.rooms).doc(data.room).get().catch(() => null);
+  const roomData: RoomDoc | null = rd?.exists ? (rd.data() as RoomDoc) : null;
+  const batch = data.batchId ? await getBatchById(data.batchId).catch(() => null) : null;
+  let token = data.token || "";
+
+  if (!token) {
+    const live = roomData ? roomData.isLive !== false : false;
+    if (!live) {
+      return NextResponse.json({
+        status: "ended",
+        batchId: data.batchId || "",
+        type: data.type || "guest",
+      });
+    }
+    const kickField = email ? "email" : "guestId";
+    const openKick = await db
+      .collection(COL.waitingRoom)
+      .where(kickField, "==", identity)
+      .where("room", "==", data.room)
+      .where("reason", "in", ["camera_off", "host_removed"])
+      .limit(10)
+      .get()
+      .catch(() => null);
+    const blocked = openKick?.docs.some(
+      (d) =>
+        d.id !== ticketId &&
+        ["waiting", "denied"].includes((d.data() as WaitingRoomDoc).status || "")
+    );
+    if (blocked) {
+      console.log(`[wr] re-mint refused, open kick: ${identity}`);
+      return NextResponse.json({
+        status: "ended",
+        batchId: data.batchId || "",
+        type: data.type || "guest",
+      });
+    }
+    token = await createToken({
+      identity,
+      name: data.name || "",
+      room: data.room,
+      role,
+      metadata: { batchId: data.batchId || "", role, email: data.email || "" },
+    });
+    console.log(`[wr] re-mint ${identity} role=${role} room=${data.room}`);
+  }
+
+  // Server-side handoff: token into a Redis session + HttpOnly cookie —
+  // plus the legacy raw-token path that guest entry relies on.
+  const sid = await createSession({
+    identity,
+    room: data.room,
+    role,
+    token,
+    url: process.env.NEXT_PUBLIC_LIVEKIT_URL,
+    name: data.name || "",
+    snapshot: {
+      batchName: batch?.name || "",
+      classCode: batch?.classCode || "",
+      canShare: roomData?.allowShare === true,
+      startMuted: true, // every non-host entry is muted — guests included
+      hostEmail: roomData?.hostEmail || "",
+      subhosts: roomData?.subhosts || [],
+      guests: roomData?.guests || [],
+      shareOk: roomData?.shareOk || [],
+      spotlight: roomData?.pinned_speakers || [],
+      recordingActive: roomData?.recording?.active || false,
+      flags: {
+        autoMute: roomData?.autoMute === true,
+        allowUnmute: roomData?.allowUnmute === true,
+        allowShare: roomData?.allowShare === true,
+      },
+    },
+  });
+  await indexSession(data.room, identity, sid).catch(() => {});
+  await db.collection(COL.waitingRoom).doc(ticketId).update({ token: "" }).catch(() => {});
+  const out = NextResponse.json({
+    status: "admitted",
+    room: data.room,
+    role,
+    identity,
+    name: data.name,
+    token, // legacy handoff — guest fallback entry
+    url: process.env.NEXT_PUBLIC_LIVEKIT_URL,
+  });
+  out.cookies.set(SESSION_COOKIE, sid, {
+    httpOnly: true,
+    sameSite: "lax",
+    path: "/",
+    ...(process.env.NEXT_PUBLIC_APP_URL?.startsWith("https") ? { secure: true } : {}),
+    maxAge: 6 * 60 * 60,
+  });
+  return out;
 }

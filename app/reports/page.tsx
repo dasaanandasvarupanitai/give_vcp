@@ -199,9 +199,7 @@ function ReportsInner() {
     <div className="min-h-screen bg-gradient-to-b from-slate-50 to-slate-100">
       <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/90 shadow-sm backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center gap-3 px-6 py-3">
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-orange-500 to-rose-500 text-sm font-bold text-white shadow">
-            PC
-          </span>
+          <img src="/logo.png" alt="Gauravani Institute" className="h-9 w-9 rounded-full shadow" />
           <div>
             <p className="text-sm font-semibold text-slate-900">Class Reports</p>
             <p className="hidden text-xs text-slate-400 sm:block">Attendance &amp; camera analytics</p>

@@ -1,6 +1,6 @@
 import { adminDb } from "./firebase-admin";
 import { COL } from "./types";
-import { kvWrap } from "./kv";
+import { kvSet, kvWrap } from "./kv";
 
 /**
  * Adapter to the EXISTING student-portal collections (single source of truth,
@@ -86,6 +86,18 @@ export async function loadAdminSnapshot(): Promise<{
     batches: batches.map((b) => ({ ...b, currentRoom: liveByBatch.get(b.batchId) || "" })),
     liveRooms: rooms.docs.map((d) => d.data()),
   };
+}
+
+/**
+ * Recompute the admin snapshot NOW and overwrite the cache. Called when a
+ * class starts (room/create) and ends (end_class) so the "Start class /
+ * Join class" button is correct the moment anyone opens the admin page —
+ * not up to 30 minutes later when the TTL expires.
+ */
+export async function refreshAdminSnapshot(): Promise<void> {
+  const snap = await loadAdminSnapshot();
+  await kvSet("admin:snapshot", snap, 1800);
+  console.log(`[admin] snapshot refreshed on class change (liveRooms=${snap.liveRooms.length})`);
 }
 
 /** One portal batch by id (for showing real names in the room header). */

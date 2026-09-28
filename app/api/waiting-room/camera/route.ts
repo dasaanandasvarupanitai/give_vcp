@@ -21,23 +21,52 @@ export async function POST(req: Request) {
   const user = await requireUser(req);
   if (!user) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
 
-  let body: { reqId?: string };
+  let body: { reqId?: string; room?: string };
   try {
     body = await req.json();
   } catch {
     return NextResponse.json({ error: "bad_request" }, { status: 400 });
   }
   const reqId = (body.reqId || "").trim();
-  if (!reqId) return NextResponse.json({ error: "reqId_required" }, { status: 400 });
+  const roomParam = (body.room || "").trim();
 
-  const ref = adminDb().collection(COL.waitingRoom).doc(reqId);
-  const doc = await ref.get().catch(() => null);
-  if (!doc || !doc.exists) return NextResponse.json({ error: "not_found" }, { status: 404 });
-  const data = doc.data() as WaitingRoomDoc;
-  if (data.email !== user.email) return NextResponse.json({ error: "forbidden" }, { status: 403 });
-  if (data.reason !== "camera_off" || data.status !== "waiting") {
-    return NextResponse.json({ error: "not_admissible" }, { status: 409 });
+  // Identity-first resolution: the NEWEST open camera_off ticket for this
+  // student + room. The waiter may be holding a stale reqId from an older
+  // kick — that must never block the auto-return (same protocol as the
+  // status route: the server resolves by identity, not by ticket id).
+  let ticket: { id: string; data: WaitingRoomDoc } | null = null;
+  const db = adminDb();
+  if (roomParam) {
+    const snap = await db
+      .collection(COL.waitingRoom)
+      .where("email", "==", user.email)
+      .where("room", "==", roomParam)
+      .where("reason", "==", "camera_off")
+      .where("status", "==", "waiting")
+      .limit(5)
+      .get()
+      .catch(() => null);
+    const newest = snap && !snap.empty
+      ? snap.docs.sort(
+          (a, b) =>
+            ((b.data() as WaitingRoomDoc).requestedAt || 0) -
+            ((a.data() as WaitingRoomDoc).requestedAt || 0)
+        )[0]
+      : null;
+    if (newest) ticket = { id: newest.id, data: newest.data() as WaitingRoomDoc };
   }
+  if (!ticket && reqId) {
+    const doc = await db.collection(COL.waitingRoom).doc(reqId).get().catch(() => null);
+    if (doc && doc.exists) {
+      const d = doc.data() as WaitingRoomDoc;
+      if (d.email === user.email && d.reason === "camera_off" && d.status === "waiting") {
+        ticket = { id: doc.id, data: d };
+      }
+    }
+  }
+  if (!ticket) return NextResponse.json({ error: "not_admissible" }, { status: 409 });
+  const data = ticket.data;
+  const ticketId = ticket.id;
 
   const token = await createToken({
     identity: user.email,
@@ -56,8 +85,8 @@ export async function POST(req: Request) {
     snapshot: { batchId: data.batchId || "", startMuted: true },
   });
   await indexSession(data.room, user.email, sid).catch(() => {});
-  await ref.update({ status: "admitted", token, role: "student", cameraOn: true });
-  wrPublish(`wr:${reqId}`, "changed");
+  await db.collection(COL.waitingRoom).doc(ticketId).update({ status: "admitted", token, role: "student", cameraOn: true });
+  wrPublish(`wr:${ticketId}`, "changed");
   // Lift the cron denylist and close the kicked-time clock — they're back.
   await clearKickBlock(data.room, user.email);
   await settleKick(data.room, user.email);

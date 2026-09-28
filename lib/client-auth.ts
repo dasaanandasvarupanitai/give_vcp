@@ -76,25 +76,8 @@ export async function api(
 }
 
 /**
- * Storage key version: bump to invalidate tokens stored by older builds
- * (e.g. entries created before the LiveKit URL/secret fixes).
- * localStorage (not sessionStorage) so a page refresh or browser restart
- * keeps the student in the room — like Zoom. Tokens expire after 12h and
- * the one-device lock still guards misuse.
+ * No token lives in localStorage/sessionStorage — room entry is decided
+ * entirely by server gates (rsid HttpOnly session cookie + room-session /
+ * enter / token routes). The old room_auth_v2_ local copy was removed:
+ * nothing read it, and access credentials must never sit in the browser.
  */
-const ROOM_AUTH_KEY_PREFIX = "room_auth_v2_";
-
-/** DEPRECATED — room entry now runs on HttpOnly cookie + server session. */
-export function storeToken(room: string, payload: Record<string, unknown>) {
-  localStorage.setItem(ROOM_AUTH_KEY_PREFIX + room, JSON.stringify(payload));
-}
-
-export function readToken<T = Record<string, unknown>>(room: string): T | null {
-  const raw = localStorage.getItem(ROOM_AUTH_KEY_PREFIX + room);
-  if (!raw) return null;
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    return null;
-  }
-}
