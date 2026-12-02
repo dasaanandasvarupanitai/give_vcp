@@ -1,19 +1,19 @@
 import { NextResponse } from "next/server";
 import { randomUUID } from "crypto";
-import { adminDb, isHost } from "@/lib/firebase-admin";
+import { adminDb } from "@/lib/firebase-admin";
 import { requireUser } from "@/lib/api-auth";
-import { findUserByEmail, currentRoomForBatch } from "@/lib/portal";
+import { findUserByEmail } from "@/lib/portal";
 import { isEnrolledCached } from "@/lib/roster-cache";
 import { rateLimit } from "@/lib/rate-limit";
 import { notifyWaitingRoomChange } from "@/lib/waiting-room-events";
 import { COL, type WaitingRoomDoc } from "@/lib/types";
 
 /**
- * POST /api/waiting-room/request { room?, batchId?, name? }
+ * POST /api/waiting-room/request { room, batchId?, name? }
  * Guests (no Google session / not in batch) and readmission-pending students
  * land here. Creates a WaitingRoom doc and returns a reqId for polling.
- * A batch link carries no room — the batch's live room is resolved here, so
- * a session-less guest can knock straight from a ?batch= share link.
+ * Requires an explicit room (per-meeting Zoom-style link) so old/fixed
+ * batch-only links cannot be reused across classes.
  */
 export async function POST(req: Request) {
   const user = await requireUser(req); // optional — guests have no session
@@ -23,17 +23,11 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "bad_request" }, { status: 400 });
   }
-  const bodyBatch = (body.batchId || "").trim();
-  let room = (body.room || "").trim();
-  if (!room && bodyBatch) {
-    room = await currentRoomForBatch(bodyBatch);
-  }
+  const room = (body.room || "").trim();
   if (!room) {
     return NextResponse.json(
-      bodyBatch
-        ? { error: "no_live_class", detail: "No class is live for this batch right now." }
-        : { error: "room_required" },
-      { status: bodyBatch ? 403 : 400 }
+      { error: "room_required", detail: "Please use the meeting link shared by your teacher." },
+      { status: 400 }
     );
   }
 

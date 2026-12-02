@@ -1,18 +1,25 @@
 import { NextResponse } from "next/server";
 import { adminDb } from "@/lib/firebase-admin";
 import { roomService, webhookReceiver } from "@/lib/livekit";
+import { revokeAllRoomSessions } from "@/lib/room-sessions";
+import { TrackSource } from "livekit-server-sdk";
+import { COL, type LiveSessionDoc, type RoomDoc, type WaitingRoomDoc } from "@/lib/types";
 
 function roomServiceSafe() {
   return roomService();
 }
-import { TrackSource } from "livekit-server-sdk";
-import { COL, type LiveSessionDoc } from "@/lib/types";
+
+/** Resolve the parent Rooms doc name (breakout rooms inherit parent liveness). */
+function parentRoomName(room: string): string {
+  const idx = room.indexOf("__breakout_");
+  return idx >= 0 ? room.slice(0, idx) : room;
+}
 
 /**
  * POST /api/livekit-webhook
  * LiveKit -> Next.js -> Firebase. This is the ONLY writer of LiveSessions.
- * Events handled: participant_joined, participant_left, track_muted/unmuted
- * (camera), room_started/finished.
+ * Strict security invariant: webhooks NEVER create Rooms docs and NEVER
+ * flip an ended/missing room back to isLive: true.
  */
 export async function POST(req: Request) {
   const authHeader = req.headers.get("authorization") || "";
@@ -31,9 +38,7 @@ export async function POST(req: Request) {
   const identity = event.participant?.identity || "";
   const now = Date.now();
 
-  // LiveKit redelivers webhooks (at-least-once) — a replayed participant_joined
-  // would double-count rejoins and re-run writes. Dedupe on the event id;
-  // idempotent events (room_started merge) pass through on repeat anyway.
+  // LiveKit redelivers webhooks (at-least-once) — dedupe on event id.
   const eventId = (event as { id?: string }).id || "";
   if (eventId && identity) {
     try {
@@ -44,7 +49,7 @@ export async function POST(req: Request) {
         return NextResponse.json({ ok: true, duplicate: true });
       }
     } catch {
-      /* Redis down — process anyway (old behavior) */
+      /* Redis down — process anyway */
     }
   }
 
@@ -52,37 +57,36 @@ export async function POST(req: Request) {
 
   switch (event.event as string) {
     case "room_started": {
-      await db.collection(COL.rooms).doc(room).set(
-        { roomName: room, isLive: true, createdAt: now, pinned_speakers: [], subhosts: [] },
-        { merge: true }
-      );
+      // NEVER create a Rooms doc or set isLive: true here. If someone somehow
+      // triggered a LiveKit room that is not live in Firestore, delete it immediately.
+      const base = parentRoomName(room);
+      const rd = await db.collection(COL.rooms).doc(base).get().catch(() => null);
+      const isLive = !!(rd?.exists && (rd.data() as RoomDoc).isLive === true);
+      if (!isLive) {
+        console.warn(`[webhook] room_started for non-live/missing room ${room} — deleting`);
+        await roomServiceSafe().deleteRoom(room).catch(() => {});
+      }
       break;
     }
 
     case "participant_joined": {
       if (!sessionRef) break;
-      // Backstop: an open camera-off readmission ticket means this identity
-      // is NOT admitted — bounce them no matter what their client holds.
-      try {
-        const openTicket = await db
-          .collection(COL.waitingRoom)
-          .where("email", "==", identity)
-          .where("room", "==", room)
-          .where("reason", "in", ["camera_off", "host_removed"])
-          .limit(5)
-          .get();
-        const blocked = openTicket.docs.some((d) => {
-          const st = (d.data() as { status?: string }).status;
-          return st === "waiting" || st === "denied";
-        });
-        if (blocked) {
-          console.warn(`[webhook] ${identity} joined ${room} with an open readmission ticket — removing`);
-          await roomServiceSafe().removeParticipant(room, identity).catch(() => {});
-          break;
-        }
-      } catch {
-        /* gate check is best-effort */
+      // Ignore EGRESS bot for gate checks.
+      const kind = String((event.participant as { kind?: unknown })?.kind ?? "");
+      const isEgress = kind === "EGRESS" || kind === "1" || identity.startsWith("EG_");
+      if (isEgress) break;
+
+      // 1. Class-liveness gate: no one may stay in an ended or missing room.
+      const base = parentRoomName(room);
+      const rd = await db.collection(COL.rooms).doc(base).get().catch(() => null);
+      const roomData = rd?.exists ? (rd.data() as RoomDoc) : null;
+      if (!roomData || roomData.isLive !== true) {
+        console.warn(`[webhook] ${identity} joined ended/missing room ${room} — ejecting`);
+        await roomServiceSafe().removeParticipant(room, identity).catch(() => {});
+        await roomServiceSafe().deleteRoom(room).catch(() => {});
+        break;
       }
+
       const name = event.participant?.name || identity;
       let role = "student";
       let batchId = "";
@@ -91,8 +95,53 @@ export async function POST(req: Request) {
         role = meta.role || "student";
         batchId = meta.batchId || "";
       } catch {
-        /* metadata is optional */
+        /* metadata optional */
       }
+
+      // 2. Readmission gate (email or guestId): open kick/removal blocks entry.
+      try {
+        const kickField = identity.startsWith("guest_") ? "guestId" : "email";
+        const openTicket = await db
+          .collection(COL.waitingRoom)
+          .where(kickField, "==", identity)
+          .where("room", "==", base)
+          .where("reason", "in", ["camera_off", "host_removed"])
+          .limit(5)
+          .get();
+        const blocked = openTicket.docs.some((d) => {
+          const st = (d.data() as { status?: string }).status;
+          return st === "waiting" || st === "denied";
+        });
+        if (blocked) {
+          console.warn(`[webhook] ${identity} joined ${room} with an open kick ticket — removing`);
+          await roomServiceSafe().removeParticipant(room, identity).catch(() => {});
+          break;
+        }
+      } catch {
+        /* best-effort */
+      }
+
+      // 3. Guest admission gate: guests must hold an active ADMITTED ticket in THIS room.
+      if (role === "guest" || role === "listener") {
+        const markedGuest = (roomData.guests || []).includes(identity);
+        if (!markedGuest) {
+          const gField = identity.startsWith("guest_") ? "guestId" : "email";
+          const adm = await db
+            .collection(COL.waitingRoom)
+            .where(gField, "==", identity)
+            .where("room", "==", base)
+            .where("status", "==", "admitted")
+            .limit(1)
+            .get()
+            .catch(() => null);
+          if (!adm || adm.empty) {
+            console.warn(`[webhook] unapproved guest ${identity} joined ${room} — removing`);
+            await roomServiceSafe().removeParticipant(room, identity).catch(() => {});
+            break;
+          }
+        }
+      }
+
       const doc = await sessionRef.get();
       if (!doc.exists) {
         const data: LiveSessionDoc = {
@@ -120,9 +169,7 @@ export async function POST(req: Request) {
           name,
           role,
         };
-        // Not currently marked active means this is a REJOIN.
         if (!prev.active_session) updates.rejoin_count = (prev.rejoin_count || 0) + 1;
-        // A camera segment left open across a drop: close it against the old leave_time.
         if (prev.camera_off_start) {
           const end = prev.leave_time || now;
           updates.camera_off_ms = (prev.camera_off_ms || 0) + Math.max(0, end - prev.camera_off_start);
@@ -136,17 +183,18 @@ export async function POST(req: Request) {
     case "participant_left": {
       if (!sessionRef) break;
       const doc = await sessionRef.get();
-      if (!doc.exists) break;
-      const prev = doc.data() as LiveSessionDoc;
-      const updates: Record<string, unknown> = {
-        leave_time: now,
-        active_session: false,
-      };
-      if (prev.camera_off_start) {
-        updates.camera_off_ms = (prev.camera_off_ms || 0) + Math.max(0, now - prev.camera_off_start);
-        updates.camera_off_start = null;
+      if (doc.exists) {
+        const prev = doc.data() as LiveSessionDoc;
+        const updates: Record<string, unknown> = {
+          leave_time: now,
+          active_session: false,
+        };
+        if (prev.camera_off_start) {
+          updates.camera_off_ms = (prev.camera_off_ms || 0) + Math.max(0, now - prev.camera_off_start);
+          updates.camera_off_start = null;
+        }
+        await sessionRef.update(updates);
       }
-      await sessionRef.update(updates);
       // Free the one-device slot immediately so the student can rejoin.
       await db.collection(COL.activeSessions).doc(identity).delete().catch(() => {});
       await db.collection(COL.hands).doc(`${room}__${identity}`).delete().catch(() => {});
@@ -181,23 +229,40 @@ export async function POST(req: Request) {
     }
 
     case "room_finished": {
-      await db.collection(COL.rooms).doc(room).set({ isLive: false }, { merge: true });
-      const open = await db
+      // Only mark the parent room dead if this is NOT a breakout room.
+      if (!room.includes("__breakout_")) {
+        await db.collection(COL.rooms).doc(room).set({ isLive: false }, { merge: true });
+        await revokeAllRoomSessions(room).catch(() => {});
+        const open = await db
+          .collection(COL.waitingRoom)
+          .where("room", "==", room)
+          .where("status", "in", ["waiting", "admitted", "denied"])
+          .get()
+          .catch(() => null);
+        if (open && !open.empty) {
+          const b = db.batch();
+          open.docs.forEach((d) => b.update(d.ref, { status: "ended", token: "" }));
+          await b.commit().catch(() => {});
+        }
+      }
+      const openSess = await db
         .collection(COL.liveSessions)
         .where("room", "==", room)
         .where("active_session", "==", true)
         .get();
-      const batch = db.batch();
-      open.docs.forEach((d) => {
-        const prev = d.data() as LiveSessionDoc;
-        const updates: Record<string, unknown> = { active_session: false, leave_time: now };
-        if (prev.camera_off_start) {
-          updates.camera_off_ms = (prev.camera_off_ms || 0) + Math.max(0, now - prev.camera_off_start);
-          updates.camera_off_start = null;
-        }
-        batch.update(d.ref, updates);
-      });
-      await batch.commit();
+      if (!openSess.empty) {
+        const batch = db.batch();
+        openSess.docs.forEach((d) => {
+          const prev = d.data() as LiveSessionDoc;
+          const updates: Record<string, unknown> = { active_session: false, leave_time: now };
+          if (prev.camera_off_start) {
+            updates.camera_off_ms = (prev.camera_off_ms || 0) + Math.max(0, now - prev.camera_off_start);
+            updates.camera_off_start = null;
+          }
+          batch.update(d.ref, updates);
+        });
+        await batch.commit();
+      }
       break;
     }
 

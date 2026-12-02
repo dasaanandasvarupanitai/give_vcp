@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useParticipants } from "@livekit/components-react";
 import { api } from "@/lib/client-auth";
 import { IconHand, IconMic, IconMicOff, IconSearch, IconStar, IconVideo, IconVideoOff } from "./Icons";
@@ -26,17 +26,15 @@ export interface RoomState {
 }
 
 /**
- * Zoom-style side panels.
+ * Calm warm-cream side panels:
  *  - "participants": search, roster with status icons, host/co-host tags,
- *    per-row "More ▾" actions, Invite link. Realtime actions ride the data
- *    channel (spotlight, prompts) or the staff API (mute/kick/co-host/guest).
- *  - "waiting": waiting-room monitor via SSE push (no polling).
+ *    per-row "More ▾" actions, Invite link.
+ *  - "waiting": waiting-room monitor via SSE push.
  */
 export default function HostPanel({
   room,
   identity,
   mode,
-  batchId,
   isStaff,
   publish,
   roomState,
@@ -78,31 +76,37 @@ export default function HostPanel({
 
   if (mode === "waiting") {
     const students = waitingItems.filter((w) => w.type !== "guest");
-    const guests = waitingItems.filter((w) => w.type === "guest");
+    const guestList = waitingItems.filter((w) => w.type === "guest");
     const row = (w: WaitingItem, subtitle: string) => (
       <div
         key={w.id}
-        className="flex items-center justify-between gap-2 border-b border-zinc-800 px-3 py-2.5 hover:bg-zinc-850/40"
+        className="flex items-center justify-between gap-2 border-b border-[#F1EADE] px-3 py-2.5 hover:bg-[#FAF6EE]"
       >
         <div className="min-w-0">
-          <p className="truncate font-medium text-white">{w.name}</p>
-          <p className="text-xs text-zinc-400">{subtitle}</p>
+          <p className="truncate font-medium text-[#2C241B]">{w.name}</p>
+          <p className="text-xs text-[#7A6E5D]">{subtitle}</p>
         </div>
         <span className="flex shrink-0 gap-1.5">
-          <button className="rounded bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-white transition shadow-sm" onClick={() => onWaitingAct("admit", w.id)}>
+          <button
+            className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-700"
+            onClick={() => onWaitingAct("admit", w.id)}
+          >
             Admit
           </button>
-          <button className="rounded border border-zinc-700 hover:bg-zinc-800 px-3 py-1.5 text-xs text-zinc-300 transition" onClick={() => onWaitingAct("deny", w.id)}>
+          <button
+            className="rounded-lg border border-[#E2D6C3] bg-white px-3 py-1.5 text-xs font-medium text-[#5C4E3C] transition hover:bg-[#F5EFE4]"
+            onClick={() => onWaitingAct("deny", w.id)}
+          >
             Deny
           </button>
         </span>
       </div>
     );
     return (
-      <div className="flex flex-col text-sm text-zinc-200">
+      <div className="flex flex-col text-sm text-[#2C241B]">
         {students.length > 0 && (
           <>
-            <p className="px-3 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-zinc-400">
+            <p className="px-3 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-[#7A6E5D]">
               Students — readmission ({students.length})
             </p>
             {students.map((w) =>
@@ -110,16 +114,16 @@ export default function HostPanel({
             )}
           </>
         )}
-        {guests.length > 0 && (
+        {guestList.length > 0 && (
           <>
-            <p className="px-3 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-zinc-400">
-              Guests — listeners ({guests.length})
+            <p className="px-3 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-[#7A6E5D]">
+              Guests — listeners ({guestList.length})
             </p>
-            {guests.map((w) => row(w, "Not on this batch's roster"))}
+            {guestList.map((w) => row(w, "Not on this batch's roster"))}
           </>
         )}
         {waitingItems.length === 0 && (
-          <p className="px-3 py-6 text-center text-zinc-500">Nobody is waiting.</p>
+          <p className="px-3 py-8 text-center text-xs text-[#8A7D6B]">Nobody is waiting.</p>
         )}
       </div>
     );
@@ -130,24 +134,24 @@ export default function HostPanel({
   );
 
   const invite = async () => {
-    const url = `${window.location.origin}/join?batch=${encodeURIComponent(batchId || "")}`;
+    const url = `${window.location.origin}/join?room=${encodeURIComponent(room)}`;
     try {
       await navigator.clipboard.writeText(url);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
-      window.prompt("Copy the invite link:", url);
+      window.prompt("Copy the meeting link:", url);
     }
   };
 
   return (
-    <div className="flex h-full flex-col text-sm text-zinc-200">
+    <div className="flex h-full flex-col text-sm text-[#2C241B]">
       {isStaff && (
-        <div className="p-3 pb-2 border-b border-zinc-800">
+        <div className="border-b border-[#EAE2D3] p-3 pb-2.5">
           <div className="relative">
-            <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+            <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9C8F7D]" />
             <input
-              className="w-full rounded-lg border border-zinc-700 bg-zinc-900 py-1.5 pl-8 pr-2 text-xs text-white placeholder:text-zinc-500 outline-none focus:border-orange-500"
+              className="input py-1.5 pl-8 pr-2 text-xs"
               placeholder="Search participants…"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
@@ -163,58 +167,82 @@ export default function HostPanel({
           return (
             <div
               key={p.identity}
-              className="group relative flex items-center gap-2.5 border-b border-zinc-800/80 px-3 py-2.5 hover:bg-zinc-800/50 transition"
+              className="group relative flex items-center gap-2.5 border-b border-[#F1EADE] px-3 py-2.5 transition hover:bg-[#FAF6EE]"
             >
-              <span className="w-4 shrink-0 text-center" title={p.isMicrophoneEnabled ? "mic on" : "muted"}>
+              <span className="w-4 shrink-0 text-center" title={p.isMicrophoneEnabled ? "Mic on" : "Muted"}>
                 {p.isMicrophoneEnabled ? (
-                  <IconMic className="mx-auto h-3.5 w-3.5 text-emerald-400" />
+                  <IconMic className="mx-auto h-3.5 w-3.5 text-emerald-600" />
                 ) : (
                   <IconMicOff className="mx-auto h-3.5 w-3.5 text-red-500" />
                 )}
               </span>
-              <span className="w-4 shrink-0 text-center" title={p.isCameraEnabled ? "camera on" : "camera off"}>
+              <span className="w-4 shrink-0 text-center" title={p.isCameraEnabled ? "Camera on" : "Camera off"}>
                 {p.isCameraEnabled ? (
-                  <IconVideo className="mx-auto h-3.5 w-3.5 text-zinc-300" />
+                  <IconVideo className="mx-auto h-3.5 w-3.5 text-[#4A3F33]" />
                 ) : (
                   <IconVideoOff className="mx-auto h-3.5 w-3.5 text-red-500" />
                 )}
               </span>
               {roomState.spotlight.includes(p.identity) && (
-                <IconStar className="h-3.5 w-3.5 shrink-0 text-orange-400" />
+                <IconStar className="h-3.5 w-3.5 shrink-0 text-[#7A5E38]" />
               )}
               {hands[p.identity] && (
-                <IconHand className="h-3.5 w-3.5 shrink-0 text-orange-400" title="hand raised" />
+                <IconHand className="h-3.5 w-3.5 shrink-0 text-[#7A5E38]" title="Hand raised" />
               )}
               <div className="min-w-0 flex-1">
-                <p className="truncate font-medium text-white">
+                <p className="truncate font-medium text-[#2C241B]">
                   {p.name || p.identity}
-                  {p.identity === identity && <span className="font-normal text-zinc-400"> (me)</span>}
+                  {p.identity === identity && <span className="font-normal text-[#8A7D6B]"> (You)</span>}
                   {p.identity === roomState.hostEmail && (
-                    <span className="ml-1.5 rounded-full bg-orange-500/20 border border-orange-500/30 px-1.5 py-0.5 text-[10px] font-bold text-orange-400">Host</span>
+                    <span className="ml-1.5 rounded-full bg-[#EFE6D5] border border-[#DFD2BC] px-1.5 py-0.5 text-[10px] font-semibold text-[#5C4830]">
+                      Host
+                    </span>
                   )}
-                  {isCo && <span className="ml-1.5 rounded-full bg-orange-500/20 border border-orange-500/30 px-1.5 py-0.5 text-[10px] font-bold text-orange-400">Co-host</span>}
+                  {isCo && (
+                    <span className="ml-1.5 rounded-full bg-[#EFE6D5] border border-[#DFD2BC] px-1.5 py-0.5 text-[10px] font-semibold text-[#5C4830]">
+                      Co-host
+                    </span>
+                  )}
                   {guests.includes(p.identity) && (
-                    <span className="ml-1.5 rounded-full bg-zinc-800 border border-zinc-700 px-1.5 py-0.5 text-[10px] text-zinc-300">Guest</span>
+                    <span className="ml-1.5 rounded-full bg-[#F5EFE4] border border-[#E2D6C3] px-1.5 py-0.5 text-[10px] text-[#6E6252]">
+                      Guest
+                    </span>
                   )}
                   {shareOk.includes(p.identity) && (
-                    <span className="ml-1.5 rounded-full bg-emerald-500/20 border border-emerald-500/30 px-1.5 py-0.5 text-[10px] text-emerald-400">can share</span>
+                    <span className="ml-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] text-emerald-700">
+                      can share
+                    </span>
                   )}
                 </p>
               </div>
               {isStaff && p.identity !== identity && (
                 <button
-                  className="shrink-0 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 px-2 py-0.5 text-xs font-medium transition"
+                  className="shrink-0 rounded-lg border border-[#E2D6C3] bg-white px-2 py-0.5 text-xs font-medium text-[#4A3F33] transition hover:bg-[#F3ECE0]"
                   onClick={() => setOpenMenu((cur) => (cur === p.identity ? null : p.identity))}
                 >
                   More ▾
                 </button>
               )}
               {openMenu === p.identity && isStaff && (
-                <div className="absolute right-2 top-9 z-20 w-44 rounded-xl border border-zinc-700 bg-zinc-900 py-1 text-xs text-zinc-200 shadow-2xl">
+                <div className="absolute right-2 top-9 z-20 w-48 rounded-xl border border-[#EAE2D3] bg-[#FFFDF9] py-1 text-xs text-[#2C241B] shadow-xl">
                   {[
                     { label: "Mute", run: () => act({ action: "mute_one", target: p.identity }) },
-                    { label: "Ask to unmute", run: () => publish({ t: "prompt", promptId: `${Date.now()}-u`, type: "request_unmute", from: identity, name: "", target: p.identity }) },
-                    { label: "Ask to turn on camera", run: () => publish({ t: "prompt", promptId: `${Date.now()}-c`, type: "request_camera", from: identity, name: "", target: p.identity }) },
+                    {
+                      label: "Ask to unmute",
+                      run: () => act({ action: "request_unmute", target: p.identity }),
+                    },
+                    {
+                      label: "Ask to turn on camera",
+                      run: () =>
+                        publish({
+                          t: "prompt",
+                          promptId: `${Date.now()}-c`,
+                          type: "request_camera",
+                          from: identity,
+                          name: "",
+                          target: p.identity,
+                        }),
+                    },
                     p.identity !== identity && {
                       label: roomState.spotlight.includes(p.identity) ? "Remove spotlight" : "Spotlight",
                       run: () => toggleSpotlight(p.identity),
@@ -222,25 +250,43 @@ export default function HostPanel({
                     !pStaff && { label: "Make co-host", run: () => act({ action: "promote_subhost", target: p.identity }) },
                     {
                       label: shareOk.includes(p.identity) ? "Disallow screen share" : "Allow screen share",
-                      run: () => act({ action: "allow_share", target: p.identity, payload: { allowed: !shareOk.includes(p.identity) } }),
+                      run: () =>
+                        act({
+                          action: "allow_share",
+                          target: p.identity,
+                          payload: { allowed: !shareOk.includes(p.identity) },
+                        }),
                     },
                     {
                       label: guests.includes(p.identity) ? "Remove guest" : "Mark as guest",
-                      run: () => act({ action: "set_guest", target: p.identity, payload: { guest: !guests.includes(p.identity) } }),
+                      run: () =>
+                        act({
+                          action: "set_guest",
+                          target: p.identity,
+                          payload: { guest: !guests.includes(p.identity) },
+                        }),
                     },
                     !pStaff && {
                       label: `Move to breakout ${breakoutN}`,
                       run: () =>
-                        act({ action: "move_breakout", target: p.identity, payload: { targets: [p.identity], n: breakoutN } }),
+                        act({
+                          action: "move_breakout",
+                          target: p.identity,
+                          payload: { targets: [p.identity], n: breakoutN },
+                        }),
                     },
-                    !pStaff && { label: "Remove from class", run: () => act({ action: "kick", target: p.identity }), danger: true },
+                    !pStaff && {
+                      label: "Remove from class",
+                      run: () => act({ action: "kick", target: p.identity }),
+                      danger: true,
+                    },
                   ]
                     .filter(Boolean)
                     .map((item: any) => (
                       <button
                         key={item.label}
-                        className={`block w-full px-3 py-1.5 text-left transition hover:bg-zinc-800 ${
-                          item.danger ? "text-red-400 hover:text-red-300" : "text-zinc-200"
+                        className={`block w-full px-3 py-1.5 text-left transition hover:bg-[#F5EFE4] ${
+                          item.danger ? "text-red-600 hover:bg-red-50" : "text-[#2C241B]"
                         }`}
                         onClick={async () => {
                           setOpenMenu(null);
@@ -251,10 +297,10 @@ export default function HostPanel({
                       </button>
                     ))}
                   {!pStaff && (
-                    <div className="flex items-center gap-1 border-t border-zinc-800 px-3 py-1.5 text-xs text-zinc-400">
+                    <div className="flex items-center gap-1 border-t border-[#EAE2D3] px-3 py-1.5 text-xs text-[#7A6E5D]">
                       Breakout room:
                       <select
-                        className="rounded border border-zinc-700 bg-zinc-800 text-white px-1 py-0.5"
+                        className="rounded border border-[#E2D6C3] bg-white px-1 py-0.5 text-[#2C241B]"
                         value={breakoutN}
                         onChange={(e) => setBreakoutN(Number(e.target.value))}
                       >
@@ -272,14 +318,17 @@ export default function HostPanel({
           );
         })}
         {filtered.length === 0 && (
-          <p className="px-3 py-6 text-center text-zinc-500">No participants match.</p>
+          <p className="px-3 py-6 text-center text-xs text-[#8A7D6B]">No participants match.</p>
         )}
       </div>
 
-      {isStaff && batchId && (
-        <div className="border-t border-zinc-800 p-3">
-          <button className="w-full flex items-center justify-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 hover:bg-zinc-700 py-2 text-xs font-semibold text-white transition shadow" onClick={invite}>
-            {copied ? "Invite link copied ✓" : "Invite (copy link)"}
+      {isStaff && (
+        <div className="border-t border-[#EAE2D3] p-3">
+          <button
+            className="btn-secondary w-full py-2 text-xs font-semibold"
+            onClick={invite}
+          >
+            {copied ? "Meeting link copied ✓" : "Copy meeting link"}
           </button>
         </div>
       )}

@@ -21,16 +21,13 @@ import WaitingView from "./WaitingView";
 import type { WaitingItem } from "./HostPanel";
 import { api, idToken, useFirebaseUser } from "@/lib/client-auth";
 import {
-  IconAudioBars,
   IconCamera,
-  IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
   IconChevronUp,
   IconCopy,
   IconHand,
   IconInfo,
-  IconLeave,
   IconMaximize,
   IconMessage,
   IconMic,
@@ -39,10 +36,8 @@ import {
   IconPin,
   IconRecord,
   IconScreenShare,
-  IconShield,
   IconShieldCheck,
   IconSmile,
-  IconStar,
   IconStop,
   IconUsers,
   IconVideo,
@@ -107,17 +102,43 @@ export type ChannelMsg =
       flags: { autoMute?: boolean; allowUnmute?: boolean; allowShare?: boolean };
     };
 
-export default function VideoRoom({ auth, room, batchId }: { auth: RoomAuth; room: string; batchId: string }) {
-  // One Room instance per page visit (hook must live INSIDE the component).
-  const roomObj = useMemo(() => new Room({ adaptiveStream: true, dynacast: true }), []);
+/** Stop every local hardware camera/mic MediaStreamTrack so the webcam/mic frees immediately. */
+function stopLocalMediaTracks(room: Room | undefined, source?: Track.Source) {
+  if (!room?.localParticipant) return;
+  const pubs = Array.from(room.localParticipant.trackPublications.values());
+  for (const pub of pubs) {
+    if (source && pub.source !== source) continue;
+    try {
+      const mt = (pub.track as unknown as { mediaStreamTrack?: MediaStreamTrack } | undefined)
+        ?.mediaStreamTrack;
+      mt?.stop();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+export default function VideoRoom({
+  auth,
+  room,
+  batchId,
+}: {
+  auth: RoomAuth;
+  room: string;
+  batchId: string;
+}) {
+  const [reconnectNonce, setReconnectNonce] = useState(0);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const roomObj = useMemo(() => new Room({ adaptiveStream: true, dynacast: true }), [reconnectNonce]);
   const [token, setToken] = useState(auth.token);
   const [classEnded, setClassEnded] = useState(false);
-  // Camera rule kicked this participant — show the waiting room instead of
-  // dumping them to the home page; host readmission re-enters them.
+  const [leftSelf, setLeftSelf] = useState(false);
   const [cameraKicked, setCameraKicked] = useState<{ reqId: string } | null>(null);
   const cameraKickedRef = useRef(cameraKicked);
   cameraKickedRef.current = cameraKicked;
-  // Remembered so the home screen can send the student back to their batch.
+  const leftSelfRef = useRef(leftSelf);
+  leftSelfRef.current = leftSelf;
+
   useEffect(() => {
     try {
       sessionStorage.setItem("pc_last_batch", batchId || "");
@@ -125,30 +146,62 @@ export default function VideoRoom({ auth, room, batchId }: { auth: RoomAuth; roo
     } catch {}
   }, [batchId, auth.role]);
 
-  // Promote to co-host swaps the token without leaving the page.
-  // The refreshed fields (startMuted, canShare, role) MUST update the auth
-  // state too — a promoted co-host inheriting their student-era startMuted
-  // stayed mic-off forever.
   const [authRefresh, setAuthRefresh] = useState<Partial<RoomAuth>>({});
-  const applyTokenResponse = useCallback(
-    (d: Partial<RoomAuth>) => {
-      setToken(d.token as string);
-      setAuthRefresh((r) => ({ ...r, ...d }));
-    },
-    []
-  );
+  const applyTokenResponse = useCallback((d: Partial<RoomAuth>) => {
+    if (d.token) setToken(d.token);
+    setAuthRefresh((r) => ({ ...r, ...d }));
+  }, []);
   const rejoinWithNewToken = useCallback(async () => {
     const res = await api("/api/token", { body: { room, batchId } });
     if (res.ok) applyTokenResponse(res.data);
   }, [room, batchId, applyTokenResponse]);
   const authEffective = useMemo(() => ({ ...auth, ...authRefresh }), [auth, authRefresh]);
 
-  // Connection lost (refresh race, network blip): a class member must land
-  // BACK IN THE CLASS, never on another page. The room page's server gates
-  // re-admit on reload — so auto-reload a few times, then ask for a click.
   const [connLost, setConnLost] = useState<{ tries: number } | null>(null);
   const classEndedRef = useRef(classEnded);
   classEndedRef.current = classEnded;
+
+  // Periodic & focus liveness check: if host ended the class (or a tab woke up
+  // from sleep/bfcache), immediately disconnect and show the ended farewell.
+  const verifyRoomLive = useCallback(async () => {
+    if (classEndedRef.current) return true;
+    try {
+      const r = await fetch(`/api/room/live?room=${encodeURIComponent(room)}`, {
+        cache: "no-store",
+      });
+      const j = (await r.json().catch(() => null)) as { live?: boolean | null } | null;
+      if (j && j.live === false) {
+        stopLocalMediaTracks(roomObj);
+        void roomObj.disconnect(true).catch(() => {});
+        setLeftSelf(false);
+        setClassEnded(true);
+        return false;
+      }
+    } catch {
+      /* transient error */
+    }
+    return true;
+  }, [room, roomObj]);
+
+  useEffect(() => {
+    const iv = setInterval(() => {
+      void verifyRoomLive();
+    }, 15_000);
+    const onVis = () => {
+      if (document.visibilityState === "visible") void verifyRoomLive();
+    };
+    const onPageHide = () => {
+      stopLocalMediaTracks(roomObj);
+      void roomObj.disconnect(true).catch(() => {});
+    };
+    document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      clearInterval(iv);
+      document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("pagehide", onPageHide);
+    };
+  }, [verifyRoomLive, roomObj]);
 
   useEffect(() => {
     if (classEnded && auth.role === "host") {
@@ -157,31 +210,64 @@ export default function VideoRoom({ auth, room, batchId }: { auth: RoomAuth; roo
   }, [classEnded, auth.role]);
 
   if (classEnded) {
-    // Everyone except the host gets the simple farewell — no links, no login.
     return (
-      <div className="mx-auto flex min-h-screen max-w-md flex-col items-center justify-center gap-3 px-4 text-center">
-        <h1 className="text-xl font-bold">Hare Krishna! All glories to Srila Prabhupada!</h1>
-        <p className="text-slate-600">Thank You for joining the class.</p>
+      <div className="flex min-h-screen items-center justify-center bg-[#FAF7F2] p-6">
+        <div className="card w-full max-w-md space-y-4 text-center">
+          <img
+            src="/logo.png"
+            alt="Gauravani Institute"
+            className="mx-auto h-16 w-16 rounded-2xl border border-[#EAE2D3] object-cover shadow-sm"
+          />
+          <h1 className="text-xl font-bold text-[#2C241B]">Hare Krishna</h1>
+          <p className="text-sm font-medium text-[#6E5A40]">Please accept our respectful pranam.</p>
+          <p className="text-xs text-[#8A7D6B]">All glories to Srila Prabhupada.</p>
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800">
+            Thank you for joining the class. The class has ended — you can close this page now.
+          </div>
+        </div>
       </div>
     );
   }
 
   if (cameraKicked) {
     return (
-      <div className="mx-auto flex min-h-screen max-w-md flex-col items-center justify-center gap-4 px-4 text-center">
-        <div className="card w-full space-y-3">
-          <h1 className="text-xl font-bold">You were moved to the waiting room</h1>
-          <p className="text-sm text-slate-500">
-            Your camera stayed off for more than 5 minutes. Turn your camera on — the host can let
-            you back in.
+      <div className="flex min-h-screen items-center justify-center bg-[#FAF7F2] p-6">
+        <div className="card w-full max-w-md space-y-3 text-center">
+          <h1 className="text-xl font-bold text-[#2C241B]">You were moved to the waiting room</h1>
+          <p className="text-sm text-[#7A6E5D]">
+            Your camera stayed off for more than 5 minutes. Turn your camera on — you can return
+            right away.
           </p>
           {cameraKicked.reqId ? (
             <WaitingView reqId={cameraKicked.reqId} room={room} forceArmer />
           ) : (
-            <p className="text-sm text-slate-400">Waiting for the host…</p>
+            <p className="text-sm text-[#8A7D6B]">Waiting for the host…</p>
           )}
         </div>
       </div>
+    );
+  }
+
+  if (leftSelf) {
+    return (
+      <LeftSelfView
+        room={room}
+        batchId={batchId}
+        role={authEffective.role}
+        onClassEnded={() => {
+          setLeftSelf(false);
+          setClassEnded(true);
+        }}
+        onRejoined={(fresh) => {
+          try {
+            sessionStorage.removeItem(`pc_av_${room}`);
+            sessionStorage.removeItem("pc_left_intentional");
+          } catch {}
+          applyTokenResponse(fresh);
+          setReconnectNonce((n) => n + 1);
+          setLeftSelf(false);
+        }}
+      />
     );
   }
 
@@ -196,73 +282,82 @@ export default function VideoRoom({ auth, room, batchId }: { auth: RoomAuth; roo
         audio={authEffective.role !== "listener" && !authEffective.startMuted}
         video={authEffective.role !== "listener" && authEffective.role !== "guest"}
         onConnected={() => {
-          // Back in the class — clear the rejoin loop-guard + left flag.
           try {
             sessionStorage.removeItem("pc_rejoin_tries");
             sessionStorage.removeItem("pc_left_intentional");
           } catch {}
           setConnLost(null);
         }}
-      onDisconnected={() => {
-        // A camera-rule kick keeps the student on the waiting screen — the
-        // disconnect is expected, do not bounce them to the home page.
-        if (classEndedRef.current || cameraKickedRef.current) return;
-        // Intentional leave/end navigates away — never "rejoin" that.
-        try {
-          if (sessionStorage.getItem("pc_left_intentional")) {
-            sessionStorage.removeItem("pc_left_intentional");
-            return;
-          }
-        } catch {}
-        // A class member must land back IN THE CLASS, never on another page:
-        // auto-reload (the room page's server gates re-admit) with a
-        // loop-guard so a dead connection can't reload forever.
-        setConnLost(null);
-        let tries = 0;
-        try {
-          tries = Number(sessionStorage.getItem("pc_rejoin_tries") || "0") + 1;
-          sessionStorage.setItem("pc_rejoin_tries", String(tries));
-        } catch {}
-        setConnLost({ tries });
-        if (tries <= 3) {
-          setTimeout(() => window.location.reload(), 1200);
-        }
-      }}
-      onError={(err) => console.error("[room] connection error", err)}
-      className="h-screen w-screen"
-      data-lk-theme="default"
-    >
-      <RoomContent
-        room={room}
-        roomObj={roomObj}
-        batchId={batchId}
-        auth={authEffective}
-        onToken={setToken}
-        onPromoted={rejoinWithNewToken}
-        onClassEnded={() => setClassEnded(true)}
-        onBreakout={async (breakoutRoom: string) => {
-          // Session cookie for the breakout room was created server-side.
-          window.location.href = `/room/${encodeURIComponent(breakoutRoom)}?batch=${encodeURIComponent(
-            batchId
-          )}&authtoken=1`;
-        }}
-        onCameraKicked={(reqId: string) => {
-          // Readmission resets AV to entry defaults (mic OFF for everyone) —
-          // clear the saved mic/camera state so the restore can't bring the
-          // old mic state back.
+        onDisconnected={() => {
+          if (classEndedRef.current || cameraKickedRef.current || leftSelfRef.current) return;
           try {
-            sessionStorage.removeItem(`pc_av_${room}`);
+            if (sessionStorage.getItem("pc_left_intentional")) {
+              sessionStorage.removeItem("pc_left_intentional");
+              return;
+            }
           } catch {}
-          setCameraKicked({ reqId });
+          // Before reloading on disconnect, check if the host actually ended the class.
+          void (async () => {
+            const live = await verifyRoomLive();
+            if (!live) return;
+            let tries = 0;
+            try {
+              tries = Number(sessionStorage.getItem("pc_rejoin_tries") || "0") + 1;
+              sessionStorage.setItem("pc_rejoin_tries", String(tries));
+            } catch {}
+            setConnLost({ tries });
+            if (tries <= 3) {
+              setTimeout(() => window.location.reload(), 1200);
+            }
+          })();
         }}
-      />
+        onError={(err) => console.error("[room] connection error", err)}
+        className="h-screen w-screen"
+        data-lk-theme="default"
+      >
+        <RoomContent
+          room={room}
+          roomObj={roomObj}
+          batchId={batchId}
+          auth={authEffective}
+          onToken={setToken}
+          onPromoted={rejoinWithNewToken}
+          onClassEnded={() => {
+            stopLocalMediaTracks(roomObj);
+            void roomObj.disconnect(true).catch(() => {});
+            setClassEnded(true);
+          }}
+          onLeaveSelf={async () => {
+            try {
+              sessionStorage.setItem("pc_left_intentional", "1");
+            } catch {}
+            stopLocalMediaTracks(roomObj);
+            await roomObj.disconnect(true).catch(() => {});
+            setLeftSelf(true);
+          }}
+          onBreakout={async (breakoutRoom: string) => {
+            window.location.href = `/room/${encodeURIComponent(breakoutRoom)}?batch=${encodeURIComponent(
+              batchId
+            )}&authtoken=1`;
+          }}
+          onCameraKicked={(reqId: string) => {
+            try {
+              sessionStorage.removeItem(`pc_av_${room}`);
+            } catch {}
+            setCameraKicked({ reqId });
+          }}
+        />
       </LiveKitRoom>
       {connLost && (
-        <div className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-white/95 px-6 text-center">
-          <img src="/logo.png" alt="Gauravani Institute" className="h-14 w-14 rounded-full shadow ring-4 ring-orange-100" />
-          <p className="text-base font-semibold text-slate-900">Connection lost</p>
-          <p className="text-sm text-slate-500">
-            {connLost.tries <= 3 ? "Rejoining the class…" : ""}
+        <div className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-[#FAF7F2]/95 px-6 text-center">
+          <img
+            src="/logo.png"
+            alt="Gauravani Institute"
+            className="h-14 w-14 rounded-2xl border border-[#EAE2D3] object-cover shadow-sm"
+          />
+          <p className="text-base font-semibold text-[#2C241B]">Connection lost</p>
+          <p className="text-sm text-[#7A6E5D]">
+            {connLost.tries <= 3 ? "Rejoining the class…" : "Please rejoin when your connection is ready."}
           </p>
           {connLost.tries > 3 && (
             <button className="btn-primary mt-2 px-5 py-2" onClick={() => window.location.reload()}>
@@ -275,6 +370,193 @@ export default function VideoRoom({ auth, room, batchId }: { auth: RoomAuth; roo
   );
 }
 
+/**
+ * Shown when a participant leaves a STILL-LIVE class on their own.
+ * - Polls class liveness: if host ends the class, transitions to Hare Krishna farewell.
+ * - Students must confirm their camera works before rejoining.
+ */
+function LeftSelfView({
+  room,
+  batchId,
+  role,
+  onClassEnded,
+  onRejoined,
+}: {
+  room: string;
+  batchId: string;
+  role: RoomAuth["role"];
+  onClassEnded: () => void;
+  onRejoined: (fresh: Partial<RoomAuth>) => void;
+}) {
+  const mustHaveCamera = role === "student";
+  const [camState, setCamState] = useState<"off" | "arming" | "ready">("off");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+
+  const stopPreview = useCallback(() => {
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+  }, []);
+
+  useEffect(() => stopPreview, [stopPreview]);
+
+  useEffect(() => {
+    const check = async () => {
+      try {
+        const r = await fetch(`/api/room/live?room=${encodeURIComponent(room)}`, {
+          cache: "no-store",
+        });
+        const j = (await r.json().catch(() => null)) as { live?: boolean | null } | null;
+        if (j && j.live === false) {
+          stopPreview();
+          onClassEnded();
+        }
+      } catch {
+        /* ignore */
+      }
+    };
+    const iv = setInterval(check, 5000);
+    return () => clearInterval(iv);
+  }, [room, onClassEnded, stopPreview]);
+
+  const armCamera = async (): Promise<boolean> => {
+    setCamState("arming");
+    setError("");
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 640 }, height: { ideal: 360 } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play().catch(() => {});
+      }
+      setCamState("ready");
+      return true;
+    } catch (err) {
+      setCamState("off");
+      const name = (err as { name?: string })?.name || "";
+      if (name === "NotAllowedError" || name === "SecurityError") {
+        setError("Camera permission is blocked. Allow camera access in your browser, then try again.");
+      } else if (
+        name === "NotReadableError" ||
+        name === "AbortError" ||
+        name === "OverconstrainedError"
+      ) {
+        setError("Your camera is busy in another app or browser tab. Close it there and try again.");
+      } else {
+        setError("Could not start your camera. Please check your camera and try again.");
+      }
+      return false;
+    }
+  };
+
+  const handleRejoin = async () => {
+    setBusy(true);
+    setError("");
+    if (mustHaveCamera && camState !== "ready") {
+      const ok = await armCamera();
+      if (!ok) {
+        setBusy(false);
+        return;
+      }
+    }
+    // Release preview hardware track before LiveKit opens the camera.
+    stopPreview();
+    setCamState("off");
+
+    try {
+      const r = await fetch(`/api/room/live?room=${encodeURIComponent(room)}`, {
+        cache: "no-store",
+      });
+      const j = (await r.json().catch(() => null)) as { live?: boolean | null } | null;
+      if (j && j.live === false) {
+        onClassEnded();
+        return;
+      }
+    } catch {}
+
+    const res =
+      role === "guest" || role === "listener"
+        ? await api("/api/waiting-room/enter", { body: { room } })
+        : await api("/api/token", { body: { room, batchId } });
+
+    setBusy(false);
+    if (res.data?.error === "class_ended" || res.data?.error === "no_live_class") {
+      onClassEnded();
+      return;
+    }
+    if (res.ok && res.data?.token) {
+      onRejoined(res.data as Partial<RoomAuth>);
+      return;
+    }
+    setError(res.data?.detail || res.data?.error || "Could not rejoin the class right now.");
+  };
+
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-[#FAF7F2] p-6">
+      <div className="card w-full max-w-md space-y-4 text-center">
+        <img
+          src="/logo.png"
+          alt="Gauravani Institute"
+          className="mx-auto h-14 w-14 rounded-2xl border border-[#EAE2D3] object-cover shadow-sm"
+        />
+        <div className="space-y-1">
+          <h1 className="text-xl font-bold text-[#2C241B]">You left the class</h1>
+          <p className="text-sm text-[#7A6E5D]">
+            {mustHaveCamera
+              ? "The class is still live. Make sure your camera is on to rejoin."
+              : "The class is still live. You can rejoin whenever you're ready."}
+          </p>
+        </div>
+
+        <video
+          ref={videoRef}
+          muted
+          playsInline
+          className={`mx-auto w-full max-w-xs rounded-xl border border-[#EAE2D3] bg-[#231F1B] ${
+            camState === "ready" ? "" : "hidden"
+          }`}
+        />
+
+        {mustHaveCamera && camState !== "ready" && (
+          <button
+            type="button"
+            className="btn-secondary w-full py-2.5"
+            onClick={armCamera}
+            disabled={camState === "arming" || busy}
+          >
+            <IconVideo className="h-4 w-4" />
+            {camState === "arming" ? "Starting camera…" : "Turn on camera preview"}
+          </button>
+        )}
+
+        <button
+          type="button"
+          className="btn-primary w-full py-2.5"
+          onClick={handleRejoin}
+          disabled={busy || camState === "arming"}
+        >
+          {busy
+            ? "Rejoining…"
+            : mustHaveCamera && camState !== "ready"
+              ? "Turn on camera & Rejoin class"
+              : "Rejoin class"}
+        </button>
+
+        {error && (
+          <p className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+            {error}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function RoomContent({
   room,
   roomObj,
@@ -283,6 +565,7 @@ function RoomContent({
   onToken,
   onPromoted,
   onClassEnded,
+  onLeaveSelf,
   onBreakout,
   onCameraKicked,
 }: {
@@ -293,6 +576,7 @@ function RoomContent({
   onToken: (t: string) => void;
   onPromoted: () => void;
   onClassEnded: () => void;
+  onLeaveSelf: () => void;
   onBreakout: (breakoutRoom: string, breakoutToken: string) => void;
   onCameraKicked: (reqId: string) => void;
 }) {
@@ -303,9 +587,6 @@ function RoomContent({
   const participants = useParticipants();
   const { user } = useFirebaseUser();
 
-  // AV state restore: refreshing the page must bring back the mic/camera the
-  // person had. sessionStorage per tab (just toggle booleans — no tokens).
-  // Readmission (camera/host kick) CLEARS it: every entry is muted again.
   const avKey = `pc_av_${room}`;
   const loadAv = (): { mic?: boolean; cam?: boolean } => {
     try {
@@ -320,40 +601,54 @@ function RoomContent({
     } catch {}
   };
   const savedAv = loadAv();
+
   const [micOn, setMicOn] = useState(
     () =>
       savedAv.mic !== undefined
-        ? savedAv.mic && (isStaff || auth.flags?.allowUnmute !== false)
+        ? savedAv.mic && (isStaff || auth.flags?.allowUnmute === true)
         : !isListener && !auth.startMuted
   );
-  // Guests are listeners: no camera by default (and no attendance/kick rules).
   const [camOn, setCamOn] = useState(
     () => (savedAv.cam !== undefined ? savedAv.cam : !isListener && !isGuest)
   );
+  const [unmuteGranted, setUnmuteGranted] = useState(false);
   const [handUp, setHandUp] = useState(false);
   const [tab, setTab] = useState<"none" | "participants" | "chat" | "waiting">("none");
   const [view, setView] = useState<"gallery" | "speaker">("gallery");
-  // Bandwidth guard: downloading every camera in a 50-person gallery burns
-  // server bandwidth fast. Until the user picks a view themselves, big classes
-  // default to speaker view (1 big stream + audio instead of 50 small ones).
   const [viewManual, setViewManual] = useState(false);
   useEffect(() => {
     if (!viewManual) setView(participants.length > 12 ? "speaker" : "gallery");
   }, [participants.length, viewManual]);
+
   const [leaveMenu, setLeaveMenu] = useState(false);
-  const [hostMenu, setHostMenu] = useState(false);
   const [bgMenu, setBgMenu] = useState(false);
   const [bgUrl, setBgUrl] = useState<string | null>(null);
   const [sharing, setSharing] = useState(false);
   const [recBusy, setRecBusy] = useState<null | "starting" | "stopping">(null);
   const [bgMode, setBgMode] = useState<"off" | "blur" | "image">("off");
-  const [bgAvailable, setBgAvailable] = useState(false);
   const [pending, setPending] = useState<PendingRequest[]>([]);
   const [banner, setBanner] = useState("");
   const [waitingItems, setWaitingItems] = useState<WaitingItem[]>([]);
   const [localPins, setLocalPins] = useState<string[]>([]);
 
-  // Zoom layout state
+  useEffect(() => {
+    try {
+      if (sessionStorage.getItem("pc_link_copied") === room) {
+        sessionStorage.removeItem("pc_link_copied");
+        setBanner("New meeting link copied — share with students");
+        const t = setTimeout(() => setBanner(""), 5000);
+        return () => clearTimeout(t);
+      }
+    } catch {}
+  }, [room]);
+
+  const showBanner = useCallback((msg: string, ms = 5000) => {
+    setBanner(msg);
+    if (ms > 0) {
+      setTimeout(() => setBanner((cur) => (cur === msg ? "" : cur)), ms);
+    }
+  }, []);
+
   const [infoOpen, setInfoOpen] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [reactOpen, setReactOpen] = useState(false);
@@ -379,8 +674,6 @@ function RoomContent({
     }, 3000);
   };
 
-  // Live room state — init from the token snapshot, then updated purely over
-  // the data channel. ZERO Firestore reads during the class.
   const [hostEmail, setHostEmail] = useState(auth.hostEmail || "");
   const [subhosts, setSubhosts] = useState<string[]>(auth.subhosts || []);
   const [guests, setGuests] = useState<string[]>(auth.guests || []);
@@ -395,12 +688,12 @@ function RoomContent({
   }>(auth.flags || {});
   const [hands, setHands] = useState<Record<string, boolean>>({});
   const [chat, setChat] = useState<ChatMsg[]>([]);
-  // Unread notification dots per conversation ("*" = Everyone, else identity).
-  // Owned HERE (not ChatPanel) so counts survive the panel being closed.
   const [unread, setUnread] = useState<Record<string, number>>({});
   const [activeConv, setActiveConv] = useState<string | null>(null);
+
   const setFlag = (name: "autoMute" | "allowUnmute" | "allowShare", value: boolean) => {
     setFlags((f) => ({ ...f, [name]: value }));
+    if (name === "allowUnmute" && !value) setUnmuteGranted(false);
     api("/api/controls", { body: { action: "set_flags", room, payload: { [name]: value } } });
   };
 
@@ -412,17 +705,50 @@ function RoomContent({
   const tracks = useTracks([Track.Source.Camera], { updateOnlyOn: [] });
   const screens = useTracks([Track.Source.ScreenShare], { updateOnlyOn: [] });
 
+  // Keep micOn / camOn synchronized with the ACTUAL LiveKit local track state,
+  // so hardware failure or remote mute never leaves the UI button out of sync.
+  useEffect(() => {
+    if (!roomObj) return;
+    const syncLocal = () => {
+      const lp = roomObj.localParticipant;
+      if (!lp) return;
+      setCamOn(lp.isCameraEnabled);
+      setMicOn(lp.isMicrophoneEnabled);
+    };
+    const onMediaErr = (err: Error) => {
+      console.warn("[media] device error:", err);
+      syncLocal();
+      const name = (err as { name?: string })?.name || "";
+      if (name === "NotReadableError" || /busy|use/i.test(err.message)) {
+        showBanner("Camera/mic is busy in another tab or app. Close it there and click Start Video.");
+      } else if (name === "NotAllowedError" || /permission|denied/i.test(err.message)) {
+        showBanner("Browser blocked camera or microphone permission.");
+      }
+    };
+    syncLocal();
+    roomObj.on(RoomEvent.Connected, syncLocal);
+    roomObj.on(RoomEvent.LocalTrackPublished, syncLocal);
+    roomObj.on(RoomEvent.LocalTrackUnpublished, syncLocal);
+    roomObj.on(RoomEvent.TrackMuted, syncLocal);
+    roomObj.on(RoomEvent.TrackUnmuted, syncLocal);
+    roomObj.on(RoomEvent.MediaDevicesError, onMediaErr);
+    return () => {
+      roomObj.off(RoomEvent.Connected, syncLocal);
+      roomObj.off(RoomEvent.LocalTrackPublished, syncLocal);
+      roomObj.off(RoomEvent.LocalTrackUnpublished, syncLocal);
+      roomObj.off(RoomEvent.TrackMuted, syncLocal);
+      roomObj.off(RoomEvent.TrackUnmuted, syncLocal);
+      roomObj.off(RoomEvent.MediaDevicesError, onMediaErr);
+    };
+  }, [roomObj, showBanner]);
+
   // ---------- data channel ----------
   const chatRef = useRef<ChatMsg[]>([]);
   const handsRef = useRef<Record<string, boolean>>({});
-  const spotlightRef = useRef<string[]>(auth.spotlight || []);
-  const flagsRef = useRef(auth.flags || {});
   const tabRef = useRef(tab);
   const activeConvRef = useRef(activeConv);
   chatRef.current = chat;
   handsRef.current = hands;
-  spotlightRef.current = spotlighted;
-  flagsRef.current = flags;
   tabRef.current = tab;
   activeConvRef.current = activeConv;
 
@@ -442,18 +768,12 @@ function RoomContent({
     [localParticipant]
   );
 
-  // Server-authoritative join snapshot: chat log, hands, spotlight, flags all
-  // come from the app server (Redis-backed) — no client-to-client sync and no
-  // host-browser keeper. If the host's browser dies, nothing is lost.
   useEffect(() => {
     if (!roomObj || !user) return;
     let cancelled = false;
     (async () => {
       const res = await api(`/api/room/state?room=${encodeURIComponent(room)}`, { method: "GET" });
-      if (cancelled || !res.ok || !res.data) {
-        if (!cancelled && !res.ok) console.warn("[room] state fetch failed", res.status, res.data);
-        return;
-      }
+      if (cancelled || !res.ok || !res.data) return;
       const d = res.data as {
         chat?: ChatMsg[];
         hands?: Record<string, boolean>;
@@ -462,9 +782,9 @@ function RoomContent({
         recording?: boolean;
         streaming?: boolean;
       };
-      if (Array.isArray(d.chat) && d.chat.length) setChat((c) => (c.length ? c : d.chat as ChatMsg[]));
+      if (Array.isArray(d.chat) && d.chat.length) setChat((c) => (c.length ? c : (d.chat as ChatMsg[])));
       if (d.hands) {
-        setHands((h) => ({ ...d.hands, ...h })); // local optimistic state wins
+        setHands((h) => ({ ...d.hands, ...h }));
         if (auth.identity in d.hands) setHandUp(!!d.hands[auth.identity]);
       }
       if (d.spotlight && d.spotlight.length) setSpotlighted(d.spotlight);
@@ -480,18 +800,16 @@ function RoomContent({
 
   useEffect(() => {
     if (!roomObj) return;
-    const onBinaryOrText = async (payload: Uint8Array, participant: unknown, _kind: unknown, _topic: unknown) => {
+    const onBinaryOrText = async (payload: Uint8Array) => {
       let msg: ChannelMsg;
       try {
         msg = JSON.parse(new TextDecoder().decode(payload)) as ChannelMsg;
       } catch {
         return;
       }
-      const from = (participant as { identity?: string })?.identity || "";
       switch (msg.t) {
         case "chat": {
           if (msg.to !== "*" && msg.to !== auth.identity && msg.from !== auth.identity) return;
-          // Conversation key: "*" for public; for private, the OTHER party.
           const key = !msg.to || msg.to === "*" ? "*" : msg.from === auth.identity ? msg.to : msg.from;
           const exists = chatRef.current.some((m) => m.id === msg.id);
           if (!exists) {
@@ -518,6 +836,7 @@ function RoomContent({
         case "prompt": {
           const mine = msg.target === auth.identity || msg.target === "*";
           if (!mine || isListener) return;
+          if (msg.type === "request_unmute") setUnmuteGranted(true);
           setPending((p) =>
             p.some((x) => x.promptId === msg.promptId) ? p : [...p, { promptId: msg.promptId, type: msg.type }]
           );
@@ -529,7 +848,7 @@ function RoomContent({
         }
         case "recording": {
           setRecordingActive(msg.active);
-          if (msg.detail) setBanner(msg.detail);
+          if (msg.detail) showBanner(msg.detail);
           break;
         }
         case "streaming": {
@@ -544,7 +863,10 @@ function RoomContent({
           if (msg.spotlight) setSpotlighted(msg.spotlight);
           if (msg.recording !== undefined) setRecordingActive(msg.recording);
           if (msg.streaming !== undefined) setStreamingActive(msg.streaming);
-          if (msg.flags) setFlags(msg.flags);
+          if (msg.flags) {
+            setFlags(msg.flags);
+            if (!msg.flags.allowUnmute) setUnmuteGranted(false);
+          }
           break;
         }
         case "refresh": {
@@ -553,7 +875,7 @@ function RoomContent({
           break;
         }
         case "promote": {
-          setBanner("You are now a co-host 🎉");
+          showBanner("You are now a co-host");
           await onPromoted();
           break;
         }
@@ -566,17 +888,10 @@ function RoomContent({
           break;
         }
         case "camera_kick": {
-          // The camera rule removed us — show the waiting room, not the exit.
-          // Release the camera device FIRST: Firefox refuses a second capture
-          // while the class track is still open ("device busy").
           try {
             await localParticipant?.setCameraEnabled(false);
-            const camPub = localParticipant?.getTrackPublication(Track.Source.Camera);
-            (camPub?.track as unknown as { mediaStreamTrack?: MediaStreamTrack } | undefined)
-              ?.mediaStreamTrack?.stop();
-          } catch {
-            /* best effort */
-          }
+            stopLocalMediaTracks(roomObj, Track.Source.Camera);
+          } catch {}
           onCameraKicked(msg.reqId || "");
           break;
         }
@@ -588,9 +903,19 @@ function RoomContent({
     return () => {
       roomObj.off(RoomEvent.DataReceived, onBinaryOrText as never);
     };
-  }, [roomObj, auth.identity, auth.role, isListener, isStaff, send, onPromoted, onClassEnded, onBreakout, onCameraKicked]);
+  }, [
+    roomObj,
+    localParticipant,
+    auth.identity,
+    auth.role,
+    isListener,
+    onPromoted,
+    onClassEnded,
+    onBreakout,
+    onCameraKicked,
+    showBanner,
+  ]);
 
-  // Heartbeat keeps the one-device flag fresh while connected.
   useEffect(() => {
     if (!user || isListener) return;
     const beat = () => api("/api/heartbeat", { body: { room } });
@@ -599,7 +924,7 @@ function RoomContent({
     return () => clearInterval(iv);
   }, [room, user, isListener]);
 
-  // Virtual background availability check (loads model lazily).
+  // Virtual background pipeline
   const processorRef = useRef<BackgroundProcessor | null>(null);
   const rawTrackRef = useRef<MediaStreamTrack | null>(null);
   const processedPubRef = useRef<unknown>(null);
@@ -608,7 +933,6 @@ function RoomContent({
   const ensureProcessor = useCallback(async () => {
     if (processorRef.current) return processorRef.current;
     const p = await BackgroundProcessor.create();
-    setBgAvailable(!!p);
     processorRef.current = p;
     return p;
   }, []);
@@ -628,7 +952,7 @@ function RoomContent({
           processedPubRef.current = null;
         }
         const raw = rawTrackRef.current;
-        if (raw) {
+        if (raw && raw.readyState === "live") {
           try {
             await lp.publishTrack(raw, { source: Track.Source.Camera });
           } catch {}
@@ -637,7 +961,7 @@ function RoomContent({
       }
       const processor = await ensureProcessor();
       if (!processor) {
-        setBanner("Virtual background unavailable (model not loaded).");
+        showBanner("Virtual background unavailable (model not loaded).");
         setBgMode("off");
         return;
       }
@@ -655,10 +979,10 @@ function RoomContent({
       const pub = lp.getTrackPublication(Track.Source.Camera);
       const current = pub?.track as any;
       if (!current) return;
-      if (!rawTrackRef.current) {
+      if (!rawTrackRef.current || rawTrackRef.current.readyState !== "live") {
         rawTrackRef.current = (current.mediaStreamTrack || current) as MediaStreamTrack;
       }
-      if (processedPubRef.current) return; // already replaced; just mode switch
+      if (processedPubRef.current) return;
       try {
         if (!videoElRef.current) {
           videoElRef.current = document.createElement("video");
@@ -676,10 +1000,10 @@ function RoomContent({
         processedPubRef.current = newPub.track;
       } catch (err) {
         console.error("[background] apply failed", err);
-        setBanner("Could not apply virtual background.");
+        showBanner("Could not apply virtual background.");
       }
     },
-    [localParticipant, ensureProcessor]
+    [localParticipant, ensureProcessor, showBanner]
   );
 
   useEffect(() => {
@@ -691,23 +1015,68 @@ function RoomContent({
   const toggleMic = async () => {
     const lp = localParticipant;
     if (!lp) return;
-    if (!micOn && !isStaff && flags.allowUnmute === false) {
-      setBanner("The host has disabled unmuting.");
+    if (!micOn && !isStaff && flags.allowUnmute === false && !unmuteGranted) {
+      showBanner("The host has disabled unmuting.");
       return;
     }
     const next = !micOn;
-    await lp.setMicrophoneEnabled(next);
-    setMicOn(next);
-    saveAv({ mic: next });
+    try {
+      await lp.setMicrophoneEnabled(next);
+      setMicOn(lp.isMicrophoneEnabled);
+      saveAv({ mic: lp.isMicrophoneEnabled });
+    } catch (err) {
+      console.warn("[mic] toggle failed:", err);
+      setMicOn(lp.isMicrophoneEnabled);
+      showBanner("Could not turn on microphone — check browser permissions or host mute lock.");
+    }
   };
+
   const toggleCam = async () => {
     const lp = localParticipant;
     if (!lp) return;
-    const next = !camOn;
-    await lp.setCameraEnabled(next);
-    setCamOn(next);
-    saveAv({ cam: next });
+    const currentlyLive = lp.isCameraEnabled;
+    const next = !currentlyLive;
+    if (!next) {
+      processorRef.current?.stop();
+      setBgMode("off");
+      try {
+        const pub = lp.getTrackPublication(Track.Source.Camera);
+        if (pub?.track) {
+          await lp.unpublishTrack(pub.track as any, true).catch(() => {});
+        }
+        await lp.setCameraEnabled(false).catch(() => {});
+        rawTrackRef.current?.stop();
+        rawTrackRef.current = null;
+        processedPubRef.current = null;
+        stopLocalMediaTracks(roomObj, Track.Source.Camera);
+      } finally {
+        setCamOn(false);
+        saveAv({ cam: false });
+      }
+      return;
+    }
+
+    try {
+      await lp.setCameraEnabled(true);
+      const active = lp.isCameraEnabled;
+      setCamOn(active);
+      saveAv({ cam: active });
+      if (!active) {
+        showBanner("Camera could not start — check if another browser or app is using it.");
+      }
+    } catch (err) {
+      console.warn("[cam] start failed:", err);
+      const name = (err as { name?: string })?.name || "";
+      setCamOn(false);
+      saveAv({ cam: false });
+      showBanner(
+        name === "NotAllowedError"
+          ? "Camera permission is blocked in this browser."
+          : "Camera is busy in another browser or app — turn it off there, then click Start Video."
+      );
+    }
   };
+
   const toggleShare = async () => {
     const lp = localParticipant as LocalParticipant | undefined;
     if (!lp) return;
@@ -722,27 +1091,25 @@ function RoomContent({
       }
     } catch (err) {
       console.error("[share] failed", err);
-      setBanner("Screen sharing was blocked.");
+      showBanner("Screen sharing was blocked.");
       setSharing(false);
     }
   };
+
   const toggleHand = async () => {
     const next = !handUp;
     setHandUp(next);
-    // Optimistic self-view; the server validates, records, and broadcasts —
-    // student-initiated hands no longer ride an unlogged client-to-client path.
     setHands((h) => ({ ...h, [auth.identity]: next }));
     const res = await api("/api/room/say", { body: { room, type: "hand", raised: next } });
-    if (!res.ok) setBanner(res.data?.error === "not_in_room" ? "Rejoin the class to raise your hand." : "Could not send hand raise.");
+    if (!res.ok) {
+      showBanner(res.data?.error === "not_in_room" ? "Rejoin the class to raise your hand." : "Could not send hand raise.");
+    }
   };
 
-  // Opening the chat tab (or switching conversation) clears that dot.
   useEffect(() => {
     if (tab === "chat" && activeConv) setUnread((u) => (u[activeConv] ? { ...u, [activeConv]: 0 } : u));
   }, [tab, activeConv]);
 
-  // Staff waiting-room feed: SSE push + 10s safety-net poll. Lives at this
-  // level so the tab count/dot stays live even when the panel is closed.
   useEffect(() => {
     if (!isStaff) return;
     let stopped = false;
@@ -754,14 +1121,14 @@ function RoomContent({
     };
     const connect = async () => {
       if (stopped) return;
-      const token = await idToken();
+      const tok = await idToken();
       if (stopped) return;
-      if (!token) {
+      if (!tok) {
         retry = setTimeout(connect, 4000);
         return;
       }
       es = new EventSource(
-        `/api/waiting-room/stream?room=${encodeURIComponent(room)}&token=${encodeURIComponent(token)}`
+        `/api/waiting-room/stream?room=${encodeURIComponent(room)}&token=${encodeURIComponent(tok)}`
       );
       es.onmessage = (ev) => {
         try {
@@ -786,15 +1153,11 @@ function RoomContent({
     };
   }, [isStaff, room]);
 
-  // Optimistic admit/deny — the row vanishes instantly; on failure the
-  // server's list is re-fetched AT ONCE so the card returns immediately
-  // (never silently swallowed — a lost admit must be visible to retry).
   const handleWaitingAct = useCallback(
     async (action: "admit" | "deny", reqId: string) => {
       setWaitingItems((w) => w.filter((x) => x.id !== reqId));
       const res = await api("/api/waiting-room/manage", { body: { action, room, reqId } });
       if (!res.ok) {
-        console.warn(`[waiting] ${action} failed (${res.status}) — refreshing list`);
         const list = await api("/api/waiting-room/manage", { body: { action: "list", room } });
         if (list.ok && Array.isArray(list.data?.items)) setWaitingItems(list.data.items);
       }
@@ -807,13 +1170,8 @@ function RoomContent({
     if (key) setUnread((u) => (u[key] ? { ...u, [key]: 0 } : u));
   }, []);
 
-  const mainIds = useMemo(
-    () => [...new Set([...spotlighted, ...localPins])],
-    [spotlighted, localPins]
-  );
+  const mainIds = useMemo(() => [...new Set([...spotlighted, ...localPins])], [spotlighted, localPins]);
   const totalUnread = useMemo(() => Object.values(unread).reduce((a, b) => a + b, 0), [unread]);
-  // Every participant gets a tile — camera off renders a black avatar tile
-  // (Zoom behavior), it must not vanish from the stage.
   const allTiles = useMemo(() => {
     const withCam = new Set(tracks.map((t) => t.participant.identity));
     const without = participants
@@ -825,9 +1183,6 @@ function RoomContent({
   const gridTiles = allTiles.filter((t) => !mainIds.includes(t.participant.identity));
   const speakerTile = mainTiles[0] || gridTiles[0] || allTiles[0];
 
-  // Gallery pagination — rendering 200 DOM video tiles at once crawls the
-  // browser even with adaptiveStream. 16 tiles per page keeps decode + layout
-  // cheap; paging is instant since all tracks stay subscribed.
   const GALLERY_PAGE_SIZE = 16;
   const [galleryPage, setGalleryPage] = useState(0);
   const galleryPages = Math.max(1, Math.ceil(gridTiles.length / GALLERY_PAGE_SIZE));
@@ -837,54 +1192,54 @@ function RoomContent({
     safeGalleryPage * GALLERY_PAGE_SIZE + GALLERY_PAGE_SIZE
   );
 
-  const toggleTab = (t: "participants" | "chat" | "waiting") =>
-    setTab((cur) => (cur === t ? "none" : t));
+  const toggleTab = (t: "participants" | "chat" | "waiting") => setTab((cur) => (cur === t ? "none" : t));
 
   return (
-    <div className="room-root flex flex-col bg-black text-white">
-      {/* Zoom-style Dark Header */}
+    <div className="room-root flex flex-col bg-[#FAF7F2] text-[#2C241B]">
+      {/* Warm Cream Header */}
       <header className="zoom-header">
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
-          {/* Zoom Info dropdown toggle */}
           <div className="relative">
             <button
               onClick={() => setInfoOpen((v) => !v)}
-              className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-zinc-800 text-zinc-300 hover:text-white transition"
+              className="flex h-8 w-8 items-center justify-center rounded-xl border border-transparent text-[#5C4E3C] transition hover:border-[#EAE2D3] hover:bg-[#F5EFE4] hover:text-[#2C241B]"
               title="Meeting Information"
             >
               <IconInfo className="h-4 w-4" />
             </button>
             {infoOpen && (
-              <div className="absolute left-0 top-9 z-50 w-72 rounded-xl border border-zinc-700 bg-zinc-900 p-3 shadow-2xl text-xs text-zinc-200">
-                <div className="flex items-center justify-between pb-2 border-b border-zinc-800">
-                  <span className="font-semibold text-white">Meeting Info</span>
-                  <button onClick={() => setInfoOpen(false)} className="text-zinc-400 hover:text-white">✕</button>
+              <div className="absolute left-0 top-10 z-50 w-72 rounded-2xl border border-[#EAE2D3] bg-[#FFFDF9] p-3.5 shadow-xl text-xs text-[#2C241B]">
+                <div className="flex items-center justify-between border-b border-[#EAE2D3] pb-2">
+                  <span className="font-semibold text-[#2C241B]">Meeting Info</span>
+                  <button onClick={() => setInfoOpen(false)} className="text-[#7A6E5D] hover:text-[#2C241B]">
+                    ✕
+                  </button>
                 </div>
-                <div className="space-y-2 mt-2">
+                <div className="mt-2.5 space-y-2.5">
                   <div>
-                    <p className="text-zinc-400 text-[10px] uppercase font-bold">Topic</p>
-                    <p className="font-medium text-white truncate">{auth.batchName || room}</p>
+                    <p className="text-[10px] font-bold uppercase text-[#8A7D6B]">Topic</p>
+                    <p className="truncate font-medium text-[#2C241B]">{auth.batchName || room}</p>
                   </div>
                   <div>
-                    <p className="text-zinc-400 text-[10px] uppercase font-bold">Host</p>
-                    <p className="text-zinc-300 truncate">{hostEmail || "Teacher"}</p>
+                    <p className="text-[10px] font-bold uppercase text-[#8A7D6B]">Host</p>
+                    <p className="truncate text-[#5C4E3C]">{hostEmail || "Teacher"}</p>
                   </div>
                   <div>
-                    <p className="text-zinc-400 text-[10px] uppercase font-bold">Meeting ID</p>
-                    <p className="font-mono text-zinc-300">{room}</p>
+                    <p className="text-[10px] font-bold uppercase text-[#8A7D6B]">Meeting ID</p>
+                    <p className="truncate font-mono text-[#5C4E3C]">{room}</p>
                   </div>
                   <div className="pt-1">
                     <button
                       onClick={() => {
-                        const link = `${window.location.origin}/join?room=${encodeURIComponent(room)}&batch=${encodeURIComponent(batchId)}`;
+                        const link = `${window.location.origin}/join?room=${encodeURIComponent(room)}`;
                         navigator.clipboard.writeText(link);
                         setCopiedLink(true);
                         setTimeout(() => setCopiedLink(false), 2000);
                       }}
-                      className="w-full flex items-center justify-center gap-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 py-1.5 text-white transition font-medium"
+                      className="btn-secondary w-full py-1.5 text-xs font-medium"
                     >
                       <IconCopy className="h-3.5 w-3.5" />
-                      {copiedLink ? "Link Copied!" : "Copy Invite Link"}
+                      {copiedLink ? "Link Copied!" : "Copy Meeting Link"}
                     </button>
                   </div>
                 </div>
@@ -892,24 +1247,26 @@ function RoomContent({
             )}
           </div>
 
-          {/* Green Shield Icon matching Zoom */}
-          <div className="flex items-center text-emerald-400" title="Enhanced End-to-End Encryption">
+          <div className="flex items-center text-emerald-600" title="Secured classroom session">
             <IconShieldCheck className="h-4 w-4" />
           </div>
 
-          {/* Meeting Title */}
           <div className="min-w-0">
-            <h1 className="truncate text-xs sm:text-sm font-semibold tracking-tight text-zinc-200">
-              {auth.batchName ? `${auth.batchName}'s Meeting` : (hostEmail ? `${hostEmail.split("@")[0]}'s Zoom Meeting` : `${room} Meeting`)}
+            <h1 className="truncate text-xs font-semibold tracking-tight text-[#2C241B] sm:text-sm">
+              {auth.batchName
+                ? auth.batchName
+                : hostEmail
+                  ? `${hostEmail.split("@")[0]}'s Class`
+                  : room}
             </h1>
           </div>
         </div>
 
-        {/* Center: Badges */}
-        <div className="hidden sm:flex items-center gap-2">
+        {/* Center Status Badges */}
+        <div className="hidden items-center gap-2 sm:flex">
           {recordingActive && (
             <span className="zoom-badge zoom-badge-red">
-              <span className="h-2 w-2 rounded-full bg-red-500 animate-ping" />
+              <span className="h-2 w-2 rounded-full bg-red-500" />
               Recording
             </span>
           )}
@@ -919,24 +1276,22 @@ function RoomContent({
               Live
             </span>
           )}
-          {screens.length > 0 && (
-            <span className="zoom-badge zoom-badge-active">
-              Screen Shared
-            </span>
-          )}
+          {screens.length > 0 && <span className="zoom-badge zoom-badge-active">Screen Shared</span>}
           {banner && <span className="zoom-badge">{banner}</span>}
         </div>
 
-        {/* Right side: View selector and Fullscreen */}
+        {/* Right: View Selector & Fullscreen */}
         <div className="flex items-center gap-1.5">
-          <div className="flex items-center bg-zinc-900 border border-zinc-800 rounded-lg p-0.5">
+          <div className="flex items-center rounded-xl border border-[#EAE2D3] bg-[#F5EFE4] p-0.5">
             <button
               onClick={() => {
                 setViewManual(true);
                 setView("speaker");
               }}
-              className={`rounded px-2.5 py-1 text-xs font-medium transition ${
-                view === "speaker" ? "bg-zinc-700 text-white shadow-sm" : "text-zinc-400 hover:text-white"
+              className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                view === "speaker"
+                  ? "bg-white text-[#2C241B] shadow-sm"
+                  : "text-[#7A6E5D] hover:text-[#2C241B]"
               }`}
             >
               Speaker
@@ -946,8 +1301,10 @@ function RoomContent({
                 setViewManual(true);
                 setView("gallery");
               }}
-              className={`rounded px-2.5 py-1 text-xs font-medium transition ${
-                view === "gallery" ? "bg-zinc-700 text-white shadow-sm" : "text-zinc-400 hover:text-white"
+              className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                view === "gallery"
+                  ? "bg-white text-[#2C241B] shadow-sm"
+                  : "text-[#7A6E5D] hover:text-[#2C241B]"
               }`}
             >
               Gallery
@@ -959,7 +1316,7 @@ function RoomContent({
               if (document.fullscreenElement) document.exitFullscreen();
               else document.documentElement.requestFullscreen().catch(() => {});
             }}
-            className="flex h-7 w-7 items-center justify-center rounded-lg hover:bg-zinc-800 text-zinc-400 hover:text-white transition"
+            className="flex h-8 w-8 items-center justify-center rounded-xl text-[#6E6252] transition hover:bg-[#F3ECE0] hover:text-[#2C241B]"
             title="Toggle fullscreen"
           >
             <IconMaximize className="h-4 w-4" />
@@ -967,25 +1324,33 @@ function RoomContent({
         </div>
       </header>
 
+      {/* Mobile banner */}
+      {banner && (
+        <div className="border-b border-[#EAE2D3] bg-[#F5EFE4] px-3 py-1.5 text-center text-xs font-medium text-[#5C4830] sm:hidden">
+          {banner}
+        </div>
+      )}
+
       <div className="relative flex flex-1 overflow-hidden">
-        {/* Zoom Main Stage */}
+        {/* Main Stage */}
         <div className="zoom-stage">
-          {/* Floating live reactions display */}
           {reactions.length > 0 && (
-            <div className="pointer-events-none absolute bottom-12 left-6 z-40 flex flex-col gap-2">
+            <div className="pointer-events-none absolute bottom-6 left-5 z-40 flex flex-col gap-1.5">
               {reactions.map((r) => (
-                <div key={r.id} className="flex items-center gap-2 rounded-full bg-black/80 border border-white/10 px-3 py-1.5 text-white backdrop-blur shadow-xl animate-bounce">
-                  <span className="text-2xl">{r.emoji}</span>
-                  {r.name && <span className="text-xs font-medium text-zinc-300">{r.name}</span>}
+                <div
+                  key={r.id}
+                  className="flex items-center gap-2 rounded-full border border-[#EAE2D3] bg-[#FFFDF9]/95 px-3 py-1 text-[#2C241B] shadow-sm backdrop-blur-sm"
+                >
+                  <span className="text-base">{r.emoji}</span>
+                  {r.name && <span className="text-xs font-medium text-[#5C4E3C]">{r.name}</span>}
                 </div>
               ))}
             </div>
           )}
 
           {screens.length > 0 ? (
-            /* Screen Sharing Mode */
-            <div className="flex-1 flex flex-col overflow-hidden">
-              <div className="flex-1 relative flex items-center justify-center bg-black p-2 overflow-hidden">
+            <div className="flex flex-1 flex-col overflow-hidden">
+              <div className="relative flex flex-1 items-center justify-center overflow-hidden p-3">
                 <ParticipantTile
                   key={screens[0].participant.identity + "-share"}
                   trackRef={screens[0]}
@@ -997,9 +1362,8 @@ function RoomContent({
                   fill
                 />
               </div>
-              {/* Filmstrip under screen share */}
-              <div className="zoom-filmstrip border-t border-zinc-900">
-                <div ref={filmstripRef} className="zoom-filmstrip-scroll px-4 w-full">
+              <div className="zoom-filmstrip border-t border-[#EAE2D3]">
+                <div ref={filmstripRef} className="zoom-filmstrip-scroll w-full px-4">
                   {allTiles.map((t) => (
                     <div
                       key={t.participant.identity}
@@ -1022,19 +1386,18 @@ function RoomContent({
               </div>
             </div>
           ) : view === "speaker" ? (
-            /* Speaker View with Top Filmstrip Carousel (Matching the user screenshot!) */
-            <div className="flex-1 flex flex-col overflow-hidden">
+            <div className="flex flex-1 flex-col overflow-hidden">
               {allTiles.length > 1 && (
                 <div className="zoom-filmstrip">
                   <button
                     onClick={() => scrollFilmstrip("left")}
-                    className="absolute left-1 z-20 flex h-7 w-7 items-center justify-center rounded-full bg-black/80 text-white shadow hover:bg-zinc-800 transition"
+                    className="absolute left-2 z-20 flex h-7 w-7 items-center justify-center rounded-full border border-[#EAE2D3] bg-[#FFFDF9] text-[#2C241B] shadow-sm transition hover:bg-[#F3ECE0]"
                     title="Previous participants"
                   >
                     <IconChevronLeft className="h-4 w-4" />
                   </button>
 
-                  <div ref={filmstripRef} className="zoom-filmstrip-scroll px-8 w-full">
+                  <div ref={filmstripRef} className="zoom-filmstrip-scroll w-full px-9">
                     {allTiles.map((t) => (
                       <div
                         key={t.participant.identity}
@@ -1057,7 +1420,7 @@ function RoomContent({
 
                   <button
                     onClick={() => scrollFilmstrip("right")}
-                    className="absolute right-1 z-20 flex h-7 w-7 items-center justify-center rounded-full bg-black/80 text-white shadow hover:bg-zinc-800 transition"
+                    className="absolute right-2 z-20 flex h-7 w-7 items-center justify-center rounded-full border border-[#EAE2D3] bg-[#FFFDF9] text-[#2C241B] shadow-sm transition hover:bg-[#F3ECE0]"
                     title="Next participants"
                   >
                     <IconChevronRight className="h-4 w-4" />
@@ -1065,10 +1428,9 @@ function RoomContent({
                 </div>
               )}
 
-              {/* Main Center Video Stage */}
-              <div className="relative flex-1 flex items-center justify-center bg-black p-2 overflow-hidden">
+              <div className="relative flex flex-1 items-center justify-center overflow-hidden p-3">
                 {speakerTile ? (
-                  <div className="relative h-full w-full flex items-center justify-center">
+                  <div className="relative flex h-full w-full items-center justify-center">
                     <ParticipantTile
                       key={speakerTile.participant.identity}
                       trackRef={speakerTile}
@@ -1079,36 +1441,45 @@ function RoomContent({
                       big
                       fill
                       onLocalPin={() => setLocalPins([speakerTile.participant.identity])}
-                      onUnpin={() => setLocalPins((p) => p.filter((x) => x !== speakerTile.participant.identity))}
+                      onUnpin={() =>
+                        setLocalPins((p) => p.filter((x) => x !== speakerTile.participant.identity))
+                      }
                     />
 
-                    {/* Top-left "Remove Pin" button if pinned or spotlighted */}
-                    {(localPins.includes(speakerTile.participant.identity) || spotlighted.includes(speakerTile.participant.identity)) && (
-                      <div className="absolute top-3 left-3 z-20">
+                    {(localPins.includes(speakerTile.participant.identity) ||
+                      spotlighted.includes(speakerTile.participant.identity)) && (
+                      <div className="absolute left-3 top-3 z-20">
                         <button
                           onClick={() => {
-                            setLocalPins((p) => p.filter((x) => x !== speakerTile.participant.identity));
+                            setLocalPins((p) =>
+                              p.filter((x) => x !== speakerTile.participant.identity)
+                            );
                           }}
-                          className="rounded bg-black/75 backdrop-blur border border-white/10 px-2.5 py-1 text-xs font-medium text-white shadow hover:bg-zinc-900 transition flex items-center gap-1.5"
+                          className="flex items-center gap-1.5 rounded-xl border border-[#EAE2D3] bg-[#FFFDF9]/90 px-2.5 py-1 text-xs font-medium text-[#2C241B] shadow-sm backdrop-blur-sm transition hover:bg-[#F3ECE0]"
                         >
-                          <IconPin className="h-3 w-3 text-blue-400" />
+                          <IconPin className="h-3 w-3 text-blue-600" />
                           Remove Pin
                         </button>
                       </div>
                     )}
                   </div>
                 ) : (
-                  <div className="flex h-full items-center justify-center text-sm text-zinc-500">
+                  <div className="flex h-full items-center justify-center text-sm text-[#8A7D6B]">
                     Waiting for participants…
                   </div>
                 )}
               </div>
             </div>
           ) : (
-            /* Gallery Grid View */
-            <div className="flex-1 overflow-y-auto p-3">
+            <div className="flex-1 overflow-y-auto p-3 sm:p-4">
               {mainTiles.length > 0 && (
-                <div className={mainTiles.length === 1 ? "mx-auto w-full max-w-4xl mb-3" : "grid grid-cols-2 gap-2.5 mb-3"}>
+                <div
+                  className={
+                    mainTiles.length === 1
+                      ? "mx-auto mb-3 w-full max-w-4xl"
+                      : "mb-3 grid grid-cols-2 gap-3"
+                  }
+                >
                   {mainTiles.map((t) => (
                     <ParticipantTile
                       key={t.participant.identity}
@@ -1124,7 +1495,7 @@ function RoomContent({
                   ))}
                 </div>
               )}
-              <div className="grid auto-rows-min grid-cols-1 gap-2.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+              <div className="grid auto-rows-min grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
                 {pagedTiles.map((t) => (
                   <ParticipantTile
                     key={t.participant.identity}
@@ -1138,9 +1509,11 @@ function RoomContent({
                   />
                 ))}
               </div>
-              {galleryPages > 1 && <GalleryPager page={safeGalleryPage} pages={galleryPages} onPage={setGalleryPage} />}
+              {galleryPages > 1 && (
+                <GalleryPager page={safeGalleryPage} pages={galleryPages} onPage={setGalleryPage} />
+              )}
               {participants.length === 0 && (
-                <div className="flex h-full items-center justify-center text-sm text-zinc-500 py-24">
+                <div className="flex h-full items-center justify-center py-24 text-sm text-[#8A7D6B]">
                   Waiting for participants…
                 </div>
               )}
@@ -1148,10 +1521,10 @@ function RoomContent({
           )}
         </div>
 
-        {/* Dockable side panel — full-screen overlay on phones, docked on desktop */}
+        {/* Right Dockable Sidebar */}
         {tab !== "none" && (tab !== "chat" || user) && (
-          <aside className="sidebar fixed inset-0 z-40 flex-col md:static md:z-0 md:flex md:w-80 border-l border-zinc-800 bg-[#121216] text-white shadow-2xl">
-            <div className="sidebar-tabs border-b border-zinc-800 bg-[#0e0e11]">
+          <aside className="sidebar fixed inset-0 z-40 flex-col md:static md:z-0 md:flex md:w-80 shadow-xl md:shadow-none">
+            <div className="sidebar-tabs">
               <button
                 className={`sidebar-tab ${tab === "participants" ? "sidebar-tab-active" : ""}`}
                 onClick={() => toggleTab("participants")}
@@ -1165,7 +1538,7 @@ function RoomContent({
                 >
                   Waiting ({waitingItems.length})
                   {tab !== "waiting" && waitingItems.length > 0 && (
-                    <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-orange-500 animate-pulse" />
+                    <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-emerald-500" />
                   )}
                 </button>
               )}
@@ -1176,21 +1549,21 @@ function RoomContent({
                 >
                   Chat
                   {totalUnread > 0 && (
-                    <span className="absolute right-1.5 top-1/2 flex h-4 min-w-4 -translate-y-1/2 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white">
+                    <span className="absolute right-1.5 top-1/2 flex h-4 min-w-4 -translate-y-1/2 items-center justify-center rounded-full bg-[#2C241B] px-1 text-[10px] font-bold text-[#FAF7F2]">
                       {totalUnread > 99 ? "99+" : totalUnread}
                     </span>
                   )}
                 </button>
               )}
               <button
-                className="px-3 text-lg text-zinc-400 hover:text-white md:hidden"
+                className="px-3 text-lg text-[#7A6E5D] hover:text-[#2C241B] md:hidden"
                 onClick={() => setTab("none")}
                 title="Close panel"
               >
                 ✕
               </button>
             </div>
-            <div className="sidebar-body flex flex-col bg-[#121216]">
+            <div className="sidebar-body flex flex-col">
               {tab === "participants" && (
                 <HostPanel
                   room={room}
@@ -1215,7 +1588,26 @@ function RoomContent({
                 />
               )}
               {tab === "waiting" && isStaff && (
-                <HostPanel room={room} identity={auth.identity} mode="waiting" isStaff={isStaff} publish={send} hands={hands} roomState={{ hostEmail, subhosts, guests, shareOk, spotlight: spotlighted, recordingActive, streaming: streamingActive, flags }} waitingItems={waitingItems} onWaitingAct={handleWaitingAct} />
+                <HostPanel
+                  room={room}
+                  identity={auth.identity}
+                  mode="waiting"
+                  isStaff={isStaff}
+                  publish={send}
+                  hands={hands}
+                  roomState={{
+                    hostEmail,
+                    subhosts,
+                    guests,
+                    shareOk,
+                    spotlight: spotlighted,
+                    recordingActive,
+                    streaming: streamingActive,
+                    flags,
+                  }}
+                  waitingItems={waitingItems}
+                  onWaitingAct={handleWaitingAct}
+                />
               )}
               {tab === "chat" && (user || auth.role === "guest") && (
                 <ChatPanel
@@ -1237,11 +1629,9 @@ function RoomContent({
                       to,
                       at: Date.now(),
                     };
-                    // Optimistic local echo; the server broadcasts the
-                    // canonical copy (deduped by id) and persists to Redis.
                     setChat((c) => [...c, msg].slice(-500));
                     api("/api/room/say", { body: { room, type: "chat", text, to, id } }).then((res) => {
-                      if (!res.ok) setBanner(`Message not sent (${res.data?.error || res.status}).`);
+                      if (!res.ok) showBanner(`Message not sent (${res.data?.error || res.status}).`);
                     });
                   }}
                 />
@@ -1251,9 +1641,8 @@ function RoomContent({
         )}
       </div>
 
-      {/* Zoom-style Dark Bottom Toolbar */}
+      {/* Warm Cream Bottom Toolbar */}
       <footer className="ctlbar">
-        {/* Left: Audio & Video Controls with Zoom Chevrons */}
         <div className="ctl-group-left gap-1 sm:gap-2">
           {!isListener && (
             <div className="ctl-btn-split relative">
@@ -1263,38 +1652,44 @@ function RoomContent({
                 title={micOn ? "Mute" : "Unmute"}
               >
                 <span className="ctl-btn-icon">
-                  {micOn ? <IconMic className="h-5 w-5 text-zinc-100" /> : <IconMicOff className="h-5 w-5 text-red-500" />}
+                  {micOn ? (
+                    <IconMic className="h-5 w-5 text-[#2C241B]" />
+                  ) : (
+                    <IconMicOff className="h-5 w-5 text-red-600" />
+                  )}
                 </span>
                 <span className="ctl-btn-label">{micOn ? "Mute" : "Unmute"}</span>
               </button>
               <button
                 onClick={() => setAudioMenuOpen((v) => !v)}
-                className="px-1 py-3 text-zinc-400 hover:text-white"
+                className="px-1 py-3 text-[#7A6E5D] hover:text-[#2C241B]"
                 title="Audio settings"
               >
                 <IconChevronUp className="h-3.5 w-3.5" />
               </button>
               {audioMenuOpen && (
-                <div className="fixed bottom-20 left-2 z-50 w-56 rounded-xl border border-zinc-700 bg-zinc-900 p-2 shadow-2xl text-xs text-zinc-200">
-                  <p className="px-2 py-1 text-[10px] font-bold uppercase text-zinc-400">Audio Controls</p>
+                <div className="fixed bottom-20 left-2 z-50 w-56 rounded-2xl border border-[#EAE2D3] bg-[#FFFDF9] p-2 text-xs text-[#2C241B] shadow-xl">
+                  <p className="px-2 py-1 text-[10px] font-bold uppercase text-[#8A7D6B]">
+                    Audio Controls
+                  </p>
                   <button
                     onClick={() => {
                       setAudioMenuOpen(false);
-                      toggleMic();
+                      void toggleMic();
                     }}
-                    className="w-full text-left px-2 py-1.5 rounded hover:bg-zinc-800 font-medium"
+                    className="w-full rounded-lg px-2 py-1.5 text-left font-medium hover:bg-[#F5EFE4]"
                   >
                     {micOn ? "Mute My Microphone" : "Unmute My Microphone"}
                   </button>
                   {isStaff && (
                     <>
-                      <div className="my-1 border-t border-zinc-800" />
+                      <div className="my-1 border-t border-[#EAE2D3]" />
                       <button
                         onClick={() => {
                           setAudioMenuOpen(false);
                           api("/api/controls", { body: { action: "mute_all", room } });
                         }}
-                        className="w-full text-left px-2 py-1.5 rounded hover:bg-zinc-800 text-red-400 font-medium"
+                        className="w-full rounded-lg px-2 py-1.5 text-left font-medium text-red-600 hover:bg-red-50"
                       >
                         Mute All Participants
                       </button>
@@ -1313,13 +1708,17 @@ function RoomContent({
                 title={camOn ? "Stop Video" : "Start Video"}
               >
                 <span className="ctl-btn-icon">
-                  {camOn ? <IconVideo className="h-5 w-5 text-zinc-100" /> : <IconVideoOff className="h-5 w-5 text-red-500" />}
+                  {camOn ? (
+                    <IconVideo className="h-5 w-5 text-[#2C241B]" />
+                  ) : (
+                    <IconVideoOff className="h-5 w-5 text-red-600" />
+                  )}
                 </span>
                 <span className="ctl-btn-label">{camOn ? "Stop Video" : "Start Video"}</span>
               </button>
               <button
                 onClick={() => setBgMenu((v) => !v)}
-                className="px-1 py-3 text-zinc-400 hover:text-white"
+                className="px-1 py-3 text-[#7A6E5D] hover:text-[#2C241B]"
                 title="Virtual backgrounds"
               >
                 <IconChevronUp className="h-3.5 w-3.5" />
@@ -1328,9 +1727,7 @@ function RoomContent({
           )}
         </div>
 
-        {/* Center: Participants, Chat, React, Share, Hand, More */}
         <div className="ctl-group-center">
-          {/* Participants */}
           <button
             className={`ctl-btn ${tab === "participants" ? "active" : ""}`}
             onClick={() => toggleTab("participants")}
@@ -1338,14 +1735,13 @@ function RoomContent({
           >
             <span className="ctl-btn-icon relative">
               <IconUsers className="h-5 w-5" />
-              <span className="absolute -top-1 -right-2 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-zinc-700 px-1 text-[9px] font-bold text-white">
+              <span className="absolute -right-2 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-[#EFE6D5] px-1 text-[9px] font-bold text-[#2C241B] ring-1 ring-[#DFD2BC]">
                 {participants.length}
               </span>
             </span>
             <span className="ctl-btn-label">Participants</span>
           </button>
 
-          {/* Chat */}
           <button
             className={`ctl-btn ${tab === "chat" ? "active" : ""}`}
             onClick={() => toggleTab("chat")}
@@ -1354,7 +1750,7 @@ function RoomContent({
             <span className="ctl-btn-icon relative">
               <IconMessage className="h-5 w-5" />
               {totalUnread > 0 && (
-                <span className="absolute -top-1 -right-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white animate-pulse">
+                <span className="absolute -right-2 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#2C241B] px-1 text-[10px] font-bold text-[#FAF7F2]">
                   {totalUnread > 99 ? "99+" : totalUnread}
                 </span>
               )}
@@ -1362,7 +1758,6 @@ function RoomContent({
             <span className="ctl-btn-label">Chat</span>
           </button>
 
-          {/* Reactions matching Zoom */}
           <div className="relative">
             <button
               className={`ctl-btn ${reactOpen ? "active" : ""}`}
@@ -1375,12 +1770,12 @@ function RoomContent({
               <span className="ctl-btn-label">React</span>
             </button>
             {reactOpen && (
-              <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 rounded-full border border-zinc-700 bg-zinc-900/95 backdrop-blur px-3.5 py-2 shadow-2xl">
-                {["👍", "👏", "❤️", "😂", "😮", "🎉", "🙏"].map((emoji) => (
+              <div className="fixed bottom-20 left-1/2 z-50 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-[#EAE2D3] bg-[#FFFDF9] px-3 py-1.5 shadow-xl">
+                {["👍", "👏", "❤️", "🙏", "🎉"].map((emoji) => (
                   <button
                     key={emoji}
                     onClick={() => triggerReaction(emoji)}
-                    className="text-2xl hover:scale-125 transition active:scale-95 p-1"
+                    className="rounded-full p-1.5 text-xl transition hover:bg-[#F3ECE0]"
                   >
                     {emoji}
                   </button>
@@ -1389,33 +1784,32 @@ function RoomContent({
             )}
           </div>
 
-          {/* Share Screen */}
           {(auth.canShare || isStaff) && (
             <button
-              className={`ctl-btn ${sharing ? "active text-emerald-400" : ""}`}
+              className={`ctl-btn ${sharing ? "active" : ""}`}
               onClick={toggleShare}
               title={sharing ? "Stop Sharing" : "Share Screen"}
             >
-              <span className="ctl-btn-icon text-emerald-500">
+              <span className="ctl-btn-icon text-emerald-700">
                 <IconScreenShare className="h-5 w-5" />
               </span>
-              <span className="ctl-btn-label text-emerald-400">{sharing ? "Stop Share" : "Share"}</span>
+              <span className="ctl-btn-label text-emerald-700">
+                {sharing ? "Stop Share" : "Share"}
+              </span>
             </button>
           )}
 
-          {/* Raise Hand */}
           <button
-            className={`ctl-btn ${handUp ? "active text-orange-400" : ""}`}
+            className={`ctl-btn ${handUp ? "active" : ""}`}
             onClick={toggleHand}
             title={handUp ? "Lower Hand" : "Raise Hand"}
           >
             <span className="ctl-btn-icon">
-              <IconHand className={`h-5 w-5 ${handUp ? "text-orange-400" : ""}`} />
+              <IconHand className={`h-5 w-5 ${handUp ? "text-[#7A5E38]" : ""}`} />
             </span>
             <span className="ctl-btn-label">{handUp ? "Lower Hand" : "Raise Hand"}</span>
           </button>
 
-          {/* More menu (Host controls, Recording, Streaming, Backgrounds) */}
           <div className="relative">
             <button
               className={`ctl-btn ${moreMenuOpen ? "active" : ""}`}
@@ -1428,31 +1822,33 @@ function RoomContent({
               <span className="ctl-btn-label">More</span>
             </button>
             {moreMenuOpen && (
-              <div className="fixed bottom-20 right-1/4 z-50 w-64 rounded-xl border border-zinc-700 bg-zinc-900 p-2.5 shadow-2xl text-xs text-zinc-200">
+              <div className="fixed bottom-20 right-4 sm:right-1/4 z-50 w-64 rounded-2xl border border-[#EAE2D3] bg-[#FFFDF9] p-2.5 text-xs text-[#2C241B] shadow-xl">
                 {isStaff && (
                   <>
-                    <p className="px-2 py-1 text-[10px] font-bold uppercase text-zinc-400">Host Controls</p>
-                    <label className="flex cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 hover:bg-zinc-800">
+                    <p className="px-2 py-1 text-[10px] font-bold uppercase text-[#8A7D6B]">
+                      Host Controls
+                    </p>
+                    <label className="flex cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 hover:bg-[#F5EFE4]">
                       <span>Allow students to unmute</span>
                       <input
                         type="checkbox"
-                        className="h-3.5 w-3.5 accent-orange-500"
+                        className="h-3.5 w-3.5 accent-[#2C241B]"
                         checked={flags.allowUnmute === true}
                         onChange={(e) => setFlag("allowUnmute", e.target.checked)}
                       />
                     </label>
-                    <label className="flex cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 hover:bg-zinc-800">
+                    <label className="flex cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 hover:bg-[#F5EFE4]">
                       <span>Allow screen sharing</span>
                       <input
                         type="checkbox"
-                        className="h-3.5 w-3.5 accent-orange-500"
+                        className="h-3.5 w-3.5 accent-[#2C241B]"
                         checked={flags.allowShare === true}
                         onChange={(e) => setFlag("allowShare", e.target.checked)}
                       />
                     </label>
-                    <div className="my-1 border-t border-zinc-800" />
+                    <div className="my-1 border-t border-[#EAE2D3]" />
                     <button
-                      className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-zinc-800"
+                      className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-[#F5EFE4]"
                       disabled={!!recBusy}
                       onClick={async () => {
                         setMoreMenuOpen(false);
@@ -1463,26 +1859,34 @@ function RoomContent({
                         setRecBusy(null);
                         if (!res.ok) {
                           setRecordingActive(false);
-                          setBanner(res.data?.detail || res.data?.error || "Recording failed");
+                          showBanner(res.data?.detail || res.data?.error || "Recording failed");
                         }
                       }}
                     >
-                      {recordingActive ? <IconStop className="h-3.5 w-3.5 text-red-500" /> : <IconRecord className="h-3.5 w-3.5 text-red-500" />}
+                      {recordingActive ? (
+                        <IconStop className="h-3.5 w-3.5 text-red-600" />
+                      ) : (
+                        <IconRecord className="h-3.5 w-3.5 text-red-600" />
+                      )}
                       <span>{recordingActive ? "Stop Recording" : "Record Audio (MP3)"}</span>
                     </button>
-                    <div className="my-1 border-t border-zinc-800" />
-                    <StreamControls identity={auth.identity} hostEmail={hostEmail} streaming={streamingActive} />
-                    <div className="my-1 border-t border-zinc-800" />
+                    <div className="my-1 border-t border-[#EAE2D3]" />
+                    <StreamControls
+                      identity={auth.identity}
+                      hostEmail={hostEmail}
+                      streaming={streamingActive}
+                    />
+                    <div className="my-1 border-t border-[#EAE2D3]" />
                   </>
                 )}
                 <button
-                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-zinc-800"
+                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-[#F5EFE4]"
                   onClick={() => {
                     setMoreMenuOpen(false);
                     setBgMenu(true);
                   }}
                 >
-                  <IconCamera className="h-3.5 w-3.5 text-zinc-300" />
+                  <IconCamera className="h-3.5 w-3.5 text-[#5C4E3C]" />
                   <span>Virtual Backgrounds</span>
                 </button>
               </div>
@@ -1490,37 +1894,37 @@ function RoomContent({
           </div>
         </div>
 
-        {/* Right: Leave / End button matching Zoom */}
         <div className="ctl-group-right relative">
           {leaveMenu ? (
-            <div className="fixed bottom-20 right-4 z-50 w-56 rounded-xl border border-zinc-700 bg-zinc-900 p-1.5 shadow-2xl">
+            <div className="fixed bottom-20 right-4 z-50 w-56 rounded-2xl border border-[#EAE2D3] bg-[#FFFDF9] p-1.5 shadow-xl">
               <button
-                className="w-full rounded-lg px-3 py-2 text-left text-xs font-semibold text-red-400 hover:bg-red-950/60 transition"
+                className="w-full rounded-xl px-3 py-2 text-left text-xs font-semibold text-red-600 transition hover:bg-red-50"
                 onClick={async () => {
                   setLeaveMenu(false);
-                  try { sessionStorage.setItem("pc_left_intentional", "1"); } catch {}
+                  try {
+                    sessionStorage.setItem("pc_left_intentional", "1");
+                  } catch {}
                   await api("/api/controls", { body: { action: "end_class", room } });
                   if (auth.role === "host") {
                     window.location.replace("/admin");
                   } else {
-                    window.location.href = "/?ended=1";
+                    onClassEnded();
                   }
                 }}
               >
                 End Meeting for All
               </button>
               <button
-                className="w-full rounded-lg px-3 py-2 text-left text-xs font-medium text-zinc-300 hover:bg-zinc-800 transition"
+                className="w-full rounded-xl px-3 py-2 text-left text-xs font-medium text-[#2C241B] transition hover:bg-[#F5EFE4]"
                 onClick={() => {
                   setLeaveMenu(false);
-                  try { sessionStorage.setItem("pc_left_intentional", "1"); } catch {}
-                  window.location.href = "/?left=1";
+                  onLeaveSelf();
                 }}
               >
                 Leave Meeting
               </button>
               <button
-                className="w-full rounded-lg px-3 py-1.5 text-center text-[11px] text-zinc-500 hover:text-zinc-300"
+                className="w-full rounded-xl px-3 py-1.5 text-center text-[11px] text-[#8A7D6B] hover:text-[#2C241B]"
                 onClick={() => setLeaveMenu(false)}
               >
                 Cancel
@@ -1531,45 +1935,52 @@ function RoomContent({
             className="ctl-leave-btn"
             onClick={() => {
               if (isStaff) setLeaveMenu((v) => !v);
-              else {
-                try { sessionStorage.setItem("pc_left_intentional", "1"); } catch {}
-                window.location.href = "/?left=1";
-              }
+              else onLeaveSelf();
             }}
           >
             {isStaff ? "End" : "Leave"}
           </button>
         </div>
 
-        {/* Virtual Backgrounds Modal Popover */}
+        {/* Virtual Backgrounds Popover */}
         {bgMenu && (
-          <div className="fixed bottom-20 left-12 sm:left-24 z-50 w-72 rounded-xl border border-zinc-700 bg-zinc-900 p-3 shadow-2xl text-white">
-            <div className="flex items-center justify-between mb-2">
-              <p className="text-xs font-semibold uppercase tracking-wide text-zinc-400">
+          <div className="fixed bottom-20 left-12 z-50 w-72 rounded-2xl border border-[#EAE2D3] bg-[#FFFDF9] p-3 text-[#2C241B] shadow-xl sm:left-24">
+            <div className="mb-2 flex items-center justify-between">
+              <p className="text-xs font-semibold uppercase tracking-wide text-[#7A6E5D]">
                 Virtual Background
               </p>
-              <button onClick={() => setBgMenu(false)} className="text-zinc-400 hover:text-white">✕</button>
+              <button onClick={() => setBgMenu(false)} className="text-[#7A6E5D] hover:text-[#2C241B]">
+                ✕
+              </button>
             </div>
             <div className="grid grid-cols-3 gap-2">
               <button
-                className={`overflow-hidden rounded-lg border-2 transition ${bgMode === "off" ? "border-orange-500 ring-2 ring-orange-500/30" : "border-zinc-700 hover:border-zinc-500"}`}
+                className={`overflow-hidden rounded-xl border-2 transition ${
+                  bgMode === "off"
+                    ? "border-[#2C241B]"
+                    : "border-[#EAE2D3] hover:border-[#C9B79C]"
+                }`}
                 onClick={async () => {
                   setBgMenu(false);
                   await applyBackground("off");
                 }}
               >
-                <span className="flex h-12 items-center justify-center bg-zinc-800 text-xs text-zinc-300 font-medium">
+                <span className="flex h-12 items-center justify-center bg-[#F5EFE4] text-xs font-medium text-[#2C241B]">
                   None
                 </span>
               </button>
               <button
-                className={`overflow-hidden rounded-lg border-2 transition ${bgMode === "blur" ? "border-orange-500 ring-2 ring-orange-500/30" : "border-zinc-700 hover:border-zinc-500"}`}
+                className={`overflow-hidden rounded-xl border-2 transition ${
+                  bgMode === "blur"
+                    ? "border-[#2C241B]"
+                    : "border-[#EAE2D3] hover:border-[#C9B79C]"
+                }`}
                 onClick={async () => {
                   setBgMenu(false);
                   await applyBackground("blur");
                 }}
               >
-                <span className="flex h-12 items-center justify-center bg-zinc-800 text-xs text-zinc-300 font-medium backdrop-blur">
+                <span className="flex h-12 items-center justify-center bg-[#EFE6D5] text-xs font-medium text-[#2C241B]">
                   Blur
                 </span>
               </button>
@@ -1580,7 +1991,11 @@ function RoomContent({
               ].map((bg) => (
                 <button
                   key={bg.url}
-                  className={`overflow-hidden rounded-lg border-2 transition ${bgMode === "image" && bgUrl === bg.url ? "border-orange-500 ring-2 ring-orange-500/30" : "border-zinc-700 hover:border-zinc-500"}`}
+                  className={`overflow-hidden rounded-xl border-2 transition ${
+                    bgMode === "image" && bgUrl === bg.url
+                      ? "border-[#2C241B]"
+                      : "border-[#EAE2D3] hover:border-[#C9B79C]"
+                  }`}
                   title={bg.label}
                   onClick={async () => {
                     setBgMenu(false);
@@ -1595,7 +2010,6 @@ function RoomContent({
         )}
       </footer>
 
-      {/* Compliance modal: host asked for mic/camera */}
       {pending.length > 0 && localParticipant && (
         <ComplianceModal
           request={pending[0]}
@@ -1604,11 +2018,22 @@ function RoomContent({
             setPending((p) => p.slice(1));
             if (accepted) {
               if (req.type === "request_unmute") {
-                await localParticipant.setMicrophoneEnabled(true);
-                setMicOn(true);
+                setUnmuteGranted(true);
+                try {
+                  await localParticipant.setMicrophoneEnabled(true);
+                  setMicOn(localParticipant.isMicrophoneEnabled);
+                } catch (err) {
+                  console.warn("[prompt] unmute failed:", err);
+                  showBanner("Could not unmute — check browser microphone permissions.");
+                }
               } else {
-                await localParticipant.setCameraEnabled(true);
-                setCamOn(true);
+                try {
+                  await localParticipant.setCameraEnabled(true);
+                  setCamOn(localParticipant.isCameraEnabled);
+                } catch (err) {
+                  console.warn("[prompt] camera failed:", err);
+                  showBanner("Could not start camera — check browser camera permissions.");
+                }
               }
             }
             send({ t: "ack", promptId: req.promptId, accepted, from: auth.identity });
@@ -1629,9 +2054,9 @@ function GalleryPager({
   onPage: (p: number) => void;
 }) {
   return (
-    <div className="mt-3 flex items-center justify-center gap-3 text-xs text-slate-500">
+    <div className="mt-4 flex items-center justify-center gap-3 text-xs text-[#7A6E5D]">
       <button
-        className="rounded-lg border border-slate-200 bg-white px-3 py-1 font-medium shadow-sm transition hover:bg-slate-50 disabled:opacity-40"
+        className="btn-secondary px-3 py-1 text-xs"
         disabled={page === 0}
         onClick={() => onPage(page - 1)}
       >
@@ -1641,7 +2066,7 @@ function GalleryPager({
         Page {page + 1} / {pages}
       </span>
       <button
-        className="rounded-lg border border-slate-200 bg-white px-3 py-1 font-medium shadow-sm transition hover:bg-slate-50 disabled:opacity-40"
+        className="btn-secondary px-3 py-1 text-xs"
         disabled={page >= pages - 1}
         onClick={() => onPage(page + 1)}
       >
@@ -1663,9 +2088,9 @@ function ComplianceModal({
       ? "Your teacher asks you to turn on your microphone."
       : "Your teacher asks you to turn on your camera.";
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-      <div className="card w-96 text-center shadow-xl">
-        <p className="mb-4 font-medium">{text}</p>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#2C241B]/25 backdrop-blur-sm p-4">
+      <div className="card w-full max-w-sm text-center shadow-xl">
+        <p className="mb-4 text-sm font-medium text-[#2C241B]">{text}</p>
         <div className="flex justify-center gap-3">
           <button className="btn-primary" onClick={() => onAnswer(true)}>
             Accept

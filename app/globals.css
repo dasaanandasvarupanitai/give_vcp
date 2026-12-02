@@ -3,8 +3,8 @@
 @tailwind utilities;
 
 /*
- * Proctored Classroom — Warm Cream Light Theme for Dashboard, Reports,
- * Join & Waiting Room; Zoom Dark Theme scoped to the Meeting Room.
+ * Proctored Classroom — Unified Warm Cream Light Theme across Dashboard,
+ * Reports, Join, Waiting Room, and Meeting Room.
  */
 
 :root {
@@ -15,11 +15,6 @@
   --cream-surface: #fffdf9;
   --cream-tint: #f3ece0;
   --cream-border: #e6ddd0;
-  --zoom-bg: #000000;
-  --zoom-surface: #0e0e11;
-  --zoom-bar: #121215;
-  --zoom-card: #18181c;
-  --zoom-border: #27272a;
 }
 
 body {
@@ -40,7 +35,7 @@ body {
   @apply btn bg-transparent text-[#5C4E3C] hover:bg-[#EFE6D5] hover:text-[#2C241B];
 }
 .btn-danger {
-  @apply btn bg-red-600 text-white hover:bg-red-500;
+  @apply btn bg-red-600 text-white hover:bg-red-700;
 }
 .btn-danger-soft {
   @apply btn bg-red-50 text-red-700 border border-red-200 hover:bg-red-100;
@@ -63,19 +58,19 @@ body {
   @apply bg-[#F2EAE0] text-[#5C4830] ring-1 ring-[#E2D5BE];
 }
 
-/* ---------- room: Zoom Dark Header ---------- */
+/* ---------- room: Warm Cream Header ---------- */
 .zoom-header {
-  @apply flex h-12 shrink-0 items-center justify-between border-b border-zinc-800/80 bg-[#0e0e11] px-3 sm:px-4 text-white z-20 select-none;
+  @apply flex h-14 shrink-0 items-center justify-between border-b border-[#EAE2D3] bg-[#FFFDF9] px-3 sm:px-5 text-[#2C241B] z-20 select-none;
 }
 
-/* ---------- room: Zoom Dark Stage ---------- */
+/* ---------- room: Warm Cream Stage ---------- */
 .zoom-stage {
-  @apply relative flex-1 overflow-hidden bg-black flex flex-col;
+  @apply relative flex-1 overflow-hidden bg-[#FAF7F2] flex flex-col;
 }
 
 /* Filmstrip carousel at top of stage */
 .zoom-filmstrip {
-  @apply relative flex items-center bg-[#000000] py-2 px-3 border-b border-zinc-900/80 shrink-0 z-10;
+  @apply relative flex items-center bg-[#F4EEE3] py-2 px-3 border-b border-[#EAE2D3] shrink-0 z-10;
 }
 .zoom-filmstrip-scroll {
   @apply flex items-center gap-2 overflow-x-auto scroll-smooth py-0.5;
@@ -85,100 +80,101 @@ body {
   display: none;
 }
 
-/* ---------- room: Zoom-style bottom control bar ---------- */
+/* ---------- room: Bottom Control Bar ---------- */
 .ctlbar {
-  @apply flex h-[72px] sm:h-20 items-center justify-between border-t border-zinc-800/80 bg-[#0e0e11] px-2 sm:px-4 text-white z-30 select-none;
+  @apply flex h-[70px] sm:h-[76px] items-center justify-between border-t border-[#EAE2D3] bg-[#FFFDF9] px-2 sm:px-5 text-[#2C241B] z-30 select-none;
 }
-.ctl-group-left, .ctl-group-center, .ctl-group-right {
+.ctl-group-left,
+.ctl-group-center,
+.ctl-group-right {
   @apply flex items-center;
 }
 .ctl-group-center {
-  @apply gap-1 sm:gap-2;
+  @apply gap-1 sm:gap-1.5;
 }
 
 .ctl-btn {
-  @apply relative flex flex-col items-center justify-center gap-1 rounded-lg px-2.5 py-1.5 sm:px-3 sm:py-2 text-zinc-300 transition hover:bg-zinc-800/80 hover:text-white cursor-pointer;
+  @apply relative flex flex-col items-center justify-center gap-1 rounded-xl px-2.5 py-1.5 sm:px-3 sm:py-2 text-[#4A3F33] transition hover:bg-[#F3ECE0] hover:text-[#2C241B] cursor-pointer;
 }
 .ctl-btn:active {
   @apply scale-95;
 }
 .ctl-btn-icon {
-  @apply text-xl flex items-center justify-center h-6 w-6;
+  @apply text-xl flex items-center justify-center h-5 w-5;
 }
 .ctl-btn-label {
-  @apply text-[11px] font-medium tracking-tight text-zinc-400 leading-none whitespace-nowrap;
+  @apply text-[11px] font-medium tracking-tight text-[#6E6252] leading-none whitespace-nowrap;
 }
 .ctl-btn:hover .ctl-btn-label,
 .group:hover .ctl-btn-label {
-  color: #e4e4e7;
+  color: #2c241b;
 }
 .ctl-btn.active {
-  @apply text-white bg-zinc-800/60;
+  @apply text-[#2C241B] bg-[#EFE6D5] ring-1 ring-[#E2D5BE];
 }
 .ctl-btn.danger {
-  @apply text-red-500 hover:text-red-400;
+  @apply text-red-600 hover:bg-red-50 hover:text-red-700;
 }
 .ctl-btn-split {
-  @apply flex items-center rounded-lg hover:bg-zinc-800/80 transition;
+  @apply flex items-center rounded-xl hover:bg-[#F6F0E6] transition;
 }
 
 .ctl-leave-btn {
-  @apply flex items-center gap-1.5 rounded-lg bg-red-600 px-3.5 py-2 sm:px-5 sm:py-2 text-xs sm:text-sm font-semibold text-white shadow transition hover:bg-red-500 cursor-pointer;
+  @apply flex items-center gap-1.5 rounded-xl bg-red-600 px-3.5 py-2 sm:px-5 sm:py-2 text-xs sm:text-sm font-semibold text-white shadow-sm transition hover:bg-red-700 cursor-pointer;
 }
 
-/* ---------- room: right sidebar with tabs (Zoom dark) ---------- */
+/* ---------- room: Right Sidebar ---------- */
 .sidebar {
-  @apply flex flex-col border-l border-zinc-800 bg-[#121216] md:w-80 md:shrink-0 text-slate-100;
+  @apply flex flex-col border-l border-[#EAE2D3] bg-[#FFFDF9] md:w-80 md:shrink-0 text-[#2C241B];
 }
 .sidebar-tabs {
-  @apply flex border-b border-zinc-800 bg-[#0e0e11];
+  @apply flex border-b border-[#EAE2D3] bg-[#F8F3EA];
 }
 .sidebar-tab {
-  @apply flex-1 border-b-2 border-transparent px-2 py-2.5 text-center text-xs sm:text-sm font-medium text-zinc-400 transition hover:bg-zinc-800/50 hover:text-zinc-200;
+  @apply flex-1 border-b-2 border-transparent px-2 py-2.5 text-center text-xs sm:text-sm font-medium text-[#7A6E5D] transition hover:bg-[#F1E9DA] hover:text-[#2C241B];
 }
 .sidebar-tab-active {
-  border-color: #f97316;
-  @apply text-orange-400 font-semibold bg-zinc-800/40;
+  border-color: #2c241b;
+  @apply text-[#2C241B] font-semibold bg-[#FFFDF9];
 }
 .sidebar-body {
-  @apply flex-1 overflow-y-auto bg-[#121216];
+  @apply flex-1 overflow-y-auto bg-[#FFFDF9];
 }
 
-/* ---------- Zoom Badges & Overlays ---------- */
+/* ---------- Badges & Avatars ---------- */
 .zoom-badge {
-  @apply inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium bg-black/60 backdrop-blur border border-white/10 text-white shadow-sm;
+  @apply inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium bg-[#F3ECE0] border border-[#E2D5BE] text-[#4A3F33];
 }
 .zoom-badge-active {
-  @apply bg-emerald-500/20 text-emerald-400 border-emerald-500/40;
+  @apply bg-emerald-50 text-emerald-700 border-emerald-200;
 }
 .zoom-badge-red {
-  @apply bg-red-500/20 text-red-400 border-red-500/40 animate-pulse;
+  @apply bg-red-50 text-red-700 border-red-200;
 }
 
 .avatar {
-  @apply flex h-14 w-14 shrink-0 items-center justify-center rounded-full text-lg font-bold uppercase text-white shadow;
-  background-color: hsl(var(--brand));
+  @apply flex h-14 w-14 shrink-0 items-center justify-center rounded-full text-lg font-semibold uppercase bg-[#E7DAC4] text-[#3F3428] border border-[#D8C7AC];
 }
 
-/* Active speaker green highlight matching Zoom screenshot */
+/* Active speaker subtle ring */
 .speaker-active-ring {
-  box-shadow: 0 0 0 2.5px #10b981;
+  box-shadow: 0 0 0 2px #10b981;
 }
 
-/* LiveKit components styles ship dark defaults; neutralize what we use. */
+/* Neutralize LiveKit default dark theme so our warm cream UI owns the surface */
 .lk-video-container,
 .lk-room-container {
   background: transparent !important;
 }
 .lk-room-container {
-  color: #f8fafc !important;
+  color: #2c241b !important;
 }
 .lk-button-group,
 .lk-control-bar {
   display: none !important;
 }
 video {
-  background: #000000;
+  background: #231f1b;
 }
 
 /* Mobile responsive adjustments */

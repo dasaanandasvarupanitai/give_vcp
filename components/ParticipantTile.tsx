@@ -5,8 +5,8 @@ import { VideoTrack, type TrackReferenceOrPlaceholder } from "@livekit/component
 import { IconAudioBars, IconHand, IconMic, IconMicOff, IconPin, IconStar } from "./Icons";
 
 /**
- * Zoom-style video tile: name pill, mic status, green active-speaker outline,
- * hand icon, right-click/tap to pin locally.
+ * Calm warm-cream video tile: subtle border, clean name pill, speaking indicator,
+ * hand icon, right-click or hover button to pin locally.
  */
 export default function ParticipantTile({
   trackRef,
@@ -16,7 +16,6 @@ export default function ParticipantTile({
   onLocalPin,
   onUnpin,
   isLocallyPinned,
-  big,
   fill,
   thumbnail,
 }: {
@@ -40,14 +39,18 @@ export default function ParticipantTile({
 
   return (
     <div
-      className={`group relative overflow-hidden rounded-lg sm:rounded-xl bg-[#0e0e12] transition-all select-none ${
-        thumbnail ? "w-36 h-22 sm:w-48 sm:h-28 shrink-0 border" : fill ? "h-full w-full" : "aspect-video w-full border"
+      className={`group relative overflow-hidden rounded-2xl bg-[#FFFDF9] transition-all select-none ${
+        thumbnail
+          ? "h-24 w-40 sm:h-28 sm:w-48 shrink-0 border"
+          : fill
+            ? "h-full w-full border"
+            : "aspect-video w-full border"
       } ${
         speaking
-          ? "border-emerald-500 ring-2 ring-emerald-500/80 shadow-emerald-950/40 shadow-lg"
+          ? "border-emerald-500 ring-2 ring-emerald-500/35 shadow-sm"
           : isSpotlighted || isLocallyPinned
-            ? "border-orange-500 ring-1 ring-orange-500/60"
-            : "border-zinc-800/80"
+            ? "border-[#9E8869] ring-2 ring-[#E7DAC4] shadow-sm"
+            : "border-[#EAE2D3] shadow-sm"
       }`}
       onContextMenu={(e) => {
         if (isLocal) return;
@@ -56,44 +59,50 @@ export default function ParticipantTile({
       }}
       onClick={() => menu && setMenu(null)}
     >
-      <div className={fill ? "flex h-full w-full items-center justify-center bg-black" : "h-full w-full bg-black"}>
+      <div
+        className={
+          fill
+            ? "flex h-full w-full items-center justify-center bg-[#F3ECE0]"
+            : "h-full w-full bg-[#F3ECE0]"
+        }
+      >
         {trackRef.publication ? (
           <VideoTrack
             trackRef={trackRef}
-            className={fill ? "h-full w-full object-contain" : "h-full w-full object-cover"}
+            className={fill ? "h-full w-full object-contain bg-[#1F1B17]" : "h-full w-full object-cover"}
           />
         ) : (
-          <div className="flex h-full w-full items-center justify-center bg-[#18181d]">
-            <div className={`avatar ${thumbnail ? "!h-10 !w-10 !text-sm" : "!h-16 !w-16 !text-xl"}`}>
-              {participant.name?.slice(0, 2) || participant.identity.slice(0, 2)}
+          <div className="flex h-full w-full items-center justify-center bg-[#F6F0E6]">
+            <div className={`avatar ${thumbnail ? "!h-10 !w-10 !text-xs" : "!h-16 !w-16 !text-lg"}`}>
+              {(participant.name || participant.identity).slice(0, 2).toUpperCase()}
             </div>
           </div>
         )}
       </div>
 
-      {/* Zoom-style participant name & status pill */}
-      <div className="absolute bottom-1.5 left-1.5 max-w-[85%] flex items-center gap-1 rounded bg-black/70 backdrop-blur-sm px-1.5 py-0.5 text-[11px] font-medium text-white shadow-sm border border-white/10 truncate">
+      {/* Clean participant name & status pill */}
+      <div className="absolute bottom-2 left-2 max-w-[85%] flex items-center gap-1.5 rounded-lg bg-[#FFFDF9]/90 backdrop-blur-sm px-2 py-0.5 text-[11px] font-medium text-[#2C241B] shadow-sm border border-[#EAE2D3] truncate">
         {speaking ? (
-          <IconAudioBars className="h-3 w-3 shrink-0 text-emerald-400 animate-pulse" title="Speaking" />
+          <IconAudioBars className="h-3 w-3 shrink-0 text-emerald-600" title="Speaking" />
         ) : (
           <span title={micEnabled ? "Mic on" : "Muted"} className="shrink-0">
             {micEnabled ? (
-              <IconMic className="h-3 w-3 text-emerald-400" />
+              <IconMic className="h-3 w-3 text-emerald-600" />
             ) : (
               <IconMicOff className="h-3 w-3 text-red-500" />
             )}
           </span>
         )}
-        {handRaised && <IconHand className="h-3 w-3 shrink-0 text-orange-400" title="Hand raised" />}
-        {isSpotlighted && <IconStar className="h-3 w-3 shrink-0 text-orange-400" title="Spotlighted" />}
-        {isLocallyPinned && <IconPin className="h-3 w-3 shrink-0 text-blue-400" title="Pinned" />}
+        {handRaised && <IconHand className="h-3 w-3 shrink-0 text-[#7A5E38]" title="Hand raised" />}
+        {isSpotlighted && <IconStar className="h-3 w-3 shrink-0 text-[#7A5E38]" title="Spotlighted" />}
+        {isLocallyPinned && <IconPin className="h-3 w-3 shrink-0 text-blue-600" title="Pinned" />}
         <span className="truncate">
           {participant.name || participant.identity}
           {isLocal ? " (You)" : ""}
         </span>
       </div>
 
-      {/* Hover action for quick pin on hover (desktop) */}
+      {/* Hover pin toggle */}
       {!isLocal && (
         <button
           onClick={(e) => {
@@ -101,21 +110,21 @@ export default function ParticipantTile({
             if (isLocallyPinned) onUnpin?.();
             else onLocalPin?.();
           }}
-          className="absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 transition rounded bg-black/70 p-1 text-white hover:bg-zinc-800"
+          className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 transition rounded-lg border border-[#EAE2D3] bg-[#FFFDF9]/90 p-1 text-[#4A3F33] shadow-sm hover:bg-[#F3ECE0]"
           title={isLocallyPinned ? "Unpin" : "Pin for me"}
         >
-          <IconPin className={`h-3.5 w-3.5 ${isLocallyPinned ? "text-blue-400" : "text-zinc-300"}`} />
+          <IconPin className={`h-3.5 w-3.5 ${isLocallyPinned ? "text-blue-600" : "text-[#5C4E3C]"}`} />
         </button>
       )}
 
       {menu && (
         <div
-          className="absolute z-30 rounded-lg border border-zinc-700 bg-zinc-900 py-1 text-xs text-white shadow-2xl"
+          className="absolute z-30 rounded-xl border border-[#EAE2D3] bg-[#FFFDF9] py-1 text-xs text-[#2C241B] shadow-xl"
           style={{ left: Math.min(menu.x, 100), top: Math.min(menu.y, 60) }}
         >
           {isLocallyPinned ? (
             <button
-              className="block w-full px-3 py-1.5 text-left text-zinc-200 hover:bg-zinc-800"
+              className="block w-full px-3 py-1.5 text-left text-[#2C241B] hover:bg-[#F5EFE4]"
               onClick={() => {
                 onUnpin?.();
                 setMenu(null);
@@ -125,7 +134,7 @@ export default function ParticipantTile({
             </button>
           ) : (
             <button
-              className="block w-full px-3 py-1.5 text-left text-zinc-200 hover:bg-zinc-800"
+              className="block w-full px-3 py-1.5 text-left text-[#2C241B] hover:bg-[#F5EFE4]"
               onClick={() => {
                 onLocalPin?.();
                 setMenu(null);

@@ -98,15 +98,13 @@ function kickBlockActive(d: { status?: string }) {
     }
     role = "student";
   }
-  // Class-liveness gate: nobody but the host can enter a room that has no
-  // live class (the host creates fresh rooms from the admin dashboard).
-  if (role !== "host") {
-    if (!roomData) {
-      return NextResponse.json({ error: "no_live_class", detail: "No class is live right now." }, { status: 403 });
-    }
-    if (roomData.isLive === false) {
-      return NextResponse.json({ error: "class_ended", detail: "The host has ended this class." }, { status: 403 });
-    }
+  // Class-liveness gate: NO ONE (not even a host re-hitting an old URL) can
+  // join a nonexistent or ended room. Only /api/room/create creates rooms.
+  if (!roomData) {
+    return NextResponse.json({ error: "no_live_class", detail: "No class is live right now." }, { status: 403 });
+  }
+  if (roomData.isLive !== true) {
+    return NextResponse.json({ error: "class_ended", detail: "The host has ended this class." }, { status: 403 });
   }
 
   const isStaffRole = role === "host" || role === "subhost";
@@ -117,7 +115,8 @@ function kickBlockActive(d: { status?: string }) {
   // individually). The LiveKit server enforces these beyond the token too.
   const canShare =
     isStaffRole || roomData?.allowShare === true || (roomData?.shareOk?.includes(user.email) ?? false);
-  const canUnmute = isStaffRole || roomData?.allowUnmute === true;
+  const canUnmute =
+    isStaffRole || roomData?.allowUnmute === true || (roomData?.unmuteOk?.includes(user.email) ?? false);
   // ONLY the host joins with mic open. Co-hosts, students, guests all join
   // muted (co-hosts can unmute — staff; students need the host's toggle).
   const startMuted = role !== "host";
@@ -196,17 +195,13 @@ function kickBlockActive(d: { status?: string }) {
     lastSeen: Date.now(),
   });
 
-  // Make sure the Rooms doc exists for ad-hoc joins.
-  if (!roomData) {
-    await roomDoc.ref.set({
-      roomName: room,
-      batchId,
-      hostEmail: role === "host" ? user.email : "",
-      isLive: true,
-      createdAt: Date.now(),
-      pinned_speakers: [],
-      subhosts: [],
-    });
+  // If the room is legitimately live in Firestore and the host is rejoining
+  // after an idle LiveKit timeout, ensure the LiveKit media room exists.
+  // Non-hosts can NEVER create a media room.
+  if (role === "host") {
+    await roomService()
+      .createRoom({ name: room, emptyTimeout: 1800, departureTimeout: 1800 })
+      .catch(() => {});
   }
 
   // Real batch display name (portal `batches` collection), for the room header.

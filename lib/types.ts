@@ -72,6 +72,7 @@ export interface RoomDoc {
   subhosts: string[]; // identities promoted to sub-host
   guests: string[]; // identities marked guest — exempt from the camera rule
   shareOk: string[]; // identities individually allowed to share screen
+  unmuteOk?: string[]; // identities individually granted mic publish via Ask to unmute
   // Host-tools flags (server-enforced; changing them reissues student tokens)
   autoMute?: boolean; // new joiners start muted
   allowUnmute?: boolean; // students may unmute themselves (default true)

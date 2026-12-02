@@ -6,6 +6,7 @@ import { wrPublish } from "@/lib/realtime";
 import { createSession, indexSession, SESSION_COOKIE } from "@/lib/room-sessions";
 import { clearKickBlock } from "@/lib/kick-block";
 import { settleKick } from "@/lib/cam-stats";
+import { isEnrolledCached } from "@/lib/roster-cache";
 import { COL, type WaitingRoomDoc } from "@/lib/types";
 
 /**
@@ -68,11 +69,38 @@ export async function POST(req: Request) {
   const data = ticket.data;
   const ticketId = ticket.id;
 
+  const rd = await db.collection(COL.rooms).doc(data.room).get().catch(() => null);
+  const roomData = rd?.exists ? (rd.data() as { batchId?: string; isLive?: boolean; allowShare?: boolean; allowUnmute?: boolean; shareOk?: string[]; unmuteOk?: string[]; hostEmail?: string; subhosts?: string[]; guests?: string[]; pinned_speakers?: string[]; recording?: { active?: boolean }; autoMute?: boolean }) : null;
+  if (!roomData || roomData.isLive !== true) {
+    return NextResponse.json({ error: "class_ended" }, { status: 403 });
+  }
+  const effBatch = roomData.batchId || data.batchId || "";
+  if (effBatch && !(await isEnrolledCached(user.email, user.uid, effBatch))) {
+    return NextResponse.json({ error: "not_enrolled" }, { status: 403 });
+  }
+  const hostRemoved = await db
+    .collection(COL.waitingRoom)
+    .where("email", "==", user.email)
+    .where("room", "==", data.room)
+    .where("reason", "==", "host_removed")
+    .limit(5)
+    .get()
+    .catch(() => null);
+  if (hostRemoved?.docs.some((d) => ["waiting", "denied"].includes((d.data() as WaitingRoomDoc).status || ""))) {
+    return NextResponse.json({ error: "host_removed" }, { status: 403 });
+  }
+  const canShare =
+    roomData.allowShare === true || (roomData.shareOk?.includes(user.email) ?? false);
+  const canUnmute =
+    roomData.allowUnmute === true || (roomData.unmuteOk?.includes(user.email) ?? false);
+
   const token = await createToken({
     identity: user.email,
     name: data.name || user.name,
     room: data.room,
     role: "student",
+    canShare,
+    canUnmute,
     metadata: { batchId: data.batchId || "", role: "student", email: user.email },
   });
   const sid = await createSession({
@@ -82,7 +110,22 @@ export async function POST(req: Request) {
     token,
     url: process.env.NEXT_PUBLIC_LIVEKIT_URL,
     name: data.name || user.name,
-    snapshot: { batchId: data.batchId || "", startMuted: true },
+    snapshot: {
+      batchId: data.batchId || "",
+      startMuted: true,
+      canShare,
+      hostEmail: roomData.hostEmail || "",
+      subhosts: roomData.subhosts || [],
+      guests: roomData.guests || [],
+      shareOk: roomData.shareOk || [],
+      spotlight: roomData.pinned_speakers || [],
+      recordingActive: roomData.recording?.active || false,
+      flags: {
+        autoMute: roomData.autoMute === true,
+        allowUnmute: roomData.allowUnmute === true,
+        allowShare: roomData.allowShare === true,
+      },
+    },
   });
   await indexSession(data.room, user.email, sid).catch(() => {});
   await db.collection(COL.waitingRoom).doc(ticketId).update({ status: "admitted", token, role: "student", cameraOn: true });

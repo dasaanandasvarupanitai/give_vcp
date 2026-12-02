@@ -189,19 +189,20 @@ async function serveAdmission(
   // ran with no flags: mic on, unmute-gate open, recording badge missing.
   const rd = await db.collection(COL.rooms).doc(data.room).get().catch(() => null);
   const roomData: RoomDoc | null = rd?.exists ? (rd.data() as RoomDoc) : null;
+  const liveTop = await roomLive(db, data.room);
+  if (liveTop === false) {
+    console.log(`[wr] ended (admit, room dead) ${identity} room=${data.room}`);
+    return NextResponse.json({
+      status: "ended",
+      batchId: data.batchId || "",
+      type: data.type || "guest",
+    });
+  }
   const batch = data.batchId ? await getBatchById(data.batchId).catch(() => null) : null;
   let token = data.token || "";
 
   if (!token) {
-    const live = await roomLive(db, data.room);
-    if (live === false) {
-      console.log(`[wr] ended (admit, room dead) ${identity} room=${data.room}`);
-      return NextResponse.json({
-        status: "ended",
-        batchId: data.batchId || "",
-        type: data.type || "guest",
-      });
-    }
+    const live = liveTop;
     if (live === null) {
       // Liveness unverifiable right now — answer waiting (fail-safe rule);
       // the next poll re-mints once the read succeeds. Never "ended".
@@ -249,11 +250,17 @@ async function serveAdmission(
         reason: kd.reason || "host_removed",
       });
     }
+    const canShare =
+      roomData?.allowShare === true || (roomData?.shareOk?.includes(identity) ?? false);
+    const canUnmute =
+      roomData?.allowUnmute === true || (roomData?.unmuteOk?.includes(identity) ?? false);
     token = await createToken({
       identity,
       name: data.name || "",
       room: data.room,
       role,
+      canShare,
+      canUnmute,
       metadata: { batchId: data.batchId || "", role, email: data.email || "" },
     });
     console.log(`[wr] re-mint ${identity} role=${role} room=${data.room}`);

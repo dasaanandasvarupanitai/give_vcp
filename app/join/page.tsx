@@ -1,20 +1,19 @@
 "use client";
 
 import { Suspense, useCallback, useEffect, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import ClientOnly from "@/components/ClientOnly";
 import WaitingView from "@/components/WaitingView";
 import { api, signInWithGoogle, useFirebaseUser } from "@/lib/client-auth";
 
 /**
- * /join?batch=BatchA   — permanent batch link
- * /join?room=X         — direct room link
+ * /join?room=X   — unique per-meeting link (Zoom-style)
  *
- * Flow: silent Google session check -> batch verification -> token -> room.
+ * Flow: require ?room= -> silent Google session check -> batch verification
+ * (resolved from Rooms/{room}) -> token -> room.
  * Guests fall to the "Others" waiting room; camera-kicked students to the
- * "Student" waiting list. A browser with NO session gets the entry card
- * ("Continue with Google" + name-only guest listener) — never a dead end:
- * guests arrive on arbitrary devices that have never signed in here.
+ * "Student" waiting list. Old/fixed ?batch=-only links are rejected so every
+ * class requires the fresh link shared by the teacher.
  */
 
 interface AuthCheck {
@@ -28,7 +27,6 @@ interface AuthCheck {
 
 function JoinInner() {
   const params = useSearchParams();
-  const router = useRouter();
   const { user, loading: authLoading } = useFirebaseUser();
   const [phase, setPhase] = useState<
     "checking" | "need_signin" | "waiting" | "error" | "blocked"
@@ -41,15 +39,17 @@ function JoinInner() {
   const [guestName, setGuestName] = useState("");
 
   const batchId = params.get("batch") || "";
-  const roomParam = params.get("room") || "";
+  const roomParam = (params.get("room") || "").trim();
 
   const enterRoom = useCallback(
     (room: string, batch: string) => {
-      router.push(
-        `/room/${encodeURIComponent(room)}?batch=${encodeURIComponent(batch)}&authtoken=1`
-      );
+      const qs = new URLSearchParams({ authtoken: "1" });
+      if (batch) qs.set("batch", batch);
+      // Hard replace avoids leaving /join or Next.js router cache entries
+      // behind /room/[roomName] when the class later ends.
+      window.location.replace(`/room/${encodeURIComponent(room)}?${qs.toString()}`);
     },
-    [router]
+    []
   );
 
   const fetchToken = useCallback(
@@ -78,7 +78,7 @@ function JoinInner() {
         return true;
       }
       if (res.status === 401) return false; // token expired — re-run flow
-      setMessage(res.data.error || "Could not get a class token.");
+      setMessage(res.data.detail || res.data.error || "Could not get a class token.");
       setPhase("error");
       return true;
     },
@@ -98,7 +98,7 @@ function JoinInner() {
         return;
       }
       if (req.status === 403 && req.data.error === "no_live_class") {
-        setMessage("No class is live right now. Please wait for your teacher.");
+        setMessage("This meeting link has ended or is not live right now.");
         setPhase("error");
         return;
       }
@@ -107,17 +107,16 @@ function JoinInner() {
         await fetchToken(room, req.data.batchId || batch);
         return;
       }
-      setMessage("Could not join the waiting room.");
+      setMessage(req.data.detail || "Could not join the waiting room.");
       setPhase("error");
     },
-    [user, fetchToken]
+    [fetchToken]
   );
 
-  // Name-only entry from the card below: no Google account needed. Works for
-  // room links AND batch links — the server resolves the batch's live room
-  // and returns it, so WaitingView polls the right room.
+  // Name-only entry from the card below: no Google account needed.
   const guestKnock = useCallback(
     async (name: string) => {
+      if (!roomParam) return;
       setMessage("");
       const req = await api("/api/waiting-room/request", {
         body: { room: roomParam, batchId, name },
@@ -133,7 +132,7 @@ function JoinInner() {
         return;
       }
       if (req.status === 403 && req.data.error === "no_live_class") {
-        setMessage("No class is live right now. Please wait for your teacher.");
+        setMessage("This meeting link has ended or is not live right now.");
         return;
       }
       if (req.status === 429) {
@@ -145,9 +144,6 @@ function JoinInner() {
     [roomParam, batchId]
   );
 
-  // On success the useEffect above sees the new user and continues the flow.
-  // On failure stay on the entry card with a helpful line — the name-only
-  // guest option below always remains as the no-dead-end fallback.
   const doGoogleSignIn = useCallback(async () => {
     setMessage("");
     try {
@@ -165,8 +161,13 @@ function JoinInner() {
   }, []);
 
   const runFlow = useCallback(async () => {
+    if (!roomParam) {
+      setMessage("Please use the meeting link shared by your teacher for today's class.");
+      setPhase("error");
+      return;
+    }
     if (!user) {
-      setPhase("need_signin"); // entry card below — Google or name-only guest
+      setPhase("need_signin");
       return;
     }
     setPhase("checking");
@@ -177,51 +178,37 @@ function JoinInner() {
       return;
     }
     const info = check.data as AuthCheck;
-    // The server resolves the batch even on room links (?room=X with no
-    // ?batch=) — always trust its answer over the URL param.
+    // The server resolves the batch from Rooms/{room} — always trust its answer.
     const effBatch = info.batchId || batchId;
 
     if (info.status === "host" || info.status === "student") {
-      const room = roomParam || info.currentRoom || "";
-      if (!room) {
-        // Host with no live room yet — send to admin to start one.
-        if (info.status === "host") {
-          router.push("/admin");
-          return;
-        }
-        setMessage("No class is live for this batch right now. Please wait for your teacher.");
-        setPhase("error");
-        return;
-      }
-      await fetchToken(room, effBatch);
+      await fetchToken(roomParam, effBatch);
       return;
     }
 
     // Guest → "Others" waiting room.
-    const room = roomParam || info.currentRoom || "";
-    if (!room) {
-      setMessage("No class is live for this batch right now. Please wait for your teacher.");
-      setPhase("error");
-      return;
-    }
-    setMessage("You're not a batch student. The host will verify your guest listener identity and admit you.");
-    await knock(room, effBatch, info.name || user.displayName || "Guest");
-  }, [user, batchId, roomParam, router, fetchToken, knock]);
+    setMessage(
+      "You're not a batch student. The host will verify your guest listener identity and admit you."
+    );
+    await knock(roomParam, effBatch, info.name || user.displayName || "Guest");
+  }, [user, batchId, roomParam, fetchToken, knock]);
 
   // Kick off once the Firebase session settles.
   useEffect(() => {
+    if (!roomParam) {
+      setMessage("Please use the meeting link shared by your teacher for today's class.");
+      setPhase("error");
+      return;
+    }
     if (authLoading) return;
     if (!user) {
-      setPhase("need_signin"); // no session in this browser — entry card
+      setPhase("need_signin");
       return;
     }
     runFlow();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authLoading, user]);
+  }, [authLoading, user, roomParam]);
 
-  // "Ask again" from a denied/ended waiting screen: start a fresh knock —
-  // the host decides again. No ticket state lives in the browser; the server
-  // is the source of truth (HttpOnly cookie for guests, email for students).
   const reknock = useCallback(async () => {
     if (!waiting) return;
     const room = waiting.room;
@@ -244,45 +231,52 @@ function JoinInner() {
   }
 
   return (
-    <div className="mx-auto flex min-h-screen max-w-md flex-col items-center justify-center gap-4 p-6 text-center">
-      <h1 className="text-2xl font-bold">Join class</h1>
+    <div className="flex min-h-screen items-center justify-center bg-[#FAF7F2] p-6">
+      <div className="card w-full max-w-md space-y-4 text-center">
+        <img
+          src="/logo.png"
+          alt="Gauravani Institute"
+          className="mx-auto h-14 w-14 rounded-2xl border border-[#EAE2D3] object-cover shadow-sm"
+        />
+        <h1 className="text-xl font-bold text-[#2C241B]">Join class</h1>
 
-      {phase === "checking" && <p className="text-slate-400">Checking your enrollment…</p>}
+        {phase === "checking" && <p className="text-sm text-[#7A6E5D]">Checking your enrollment…</p>}
 
-      {phase === "need_signin" && (
-        <>
-          <p className="text-slate-400">
-            No active Google session found in this browser. Sign in once to continue.
-          </p>
-          <button className="btn-primary" onClick={() => doGoogleSignIn()}>
-            Continue with Google
-          </button>
-          {(roomParam || batchId) && (
-            <div className="mt-6 w-full border-t border-slate-800 pt-4">
-              <p className="mb-2 text-xs uppercase tracking-wide text-slate-500">
-                Or join as a guest listener
-              </p>
-              <input
-                className="input mb-2"
-                placeholder="Your name"
-                value={guestName}
-                onChange={(e) => setGuestName(e.target.value)}
-              />
-              <button
-                className="btn-ghost w-full"
-                onClick={() => guestKnock(guestName.trim() || "Guest")}
-              >
-                Ask to listen
-              </button>
-            </div>
-          )}
-          {message && <p className="text-sm text-rose-400">{message}</p>}
-        </>
-      )}
+        {phase === "need_signin" && (
+          <>
+            <p className="text-sm text-[#7A6E5D]">
+              No active Google session found in this browser. Sign in once to continue.
+            </p>
+            <button className="btn-primary w-full py-2.5" onClick={() => doGoogleSignIn()}>
+              Continue with Google
+            </button>
+            {roomParam && (
+              <div className="mt-4 w-full border-t border-[#EAE2D3] pt-4">
+                <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-[#8A7D6B]">
+                  Or join as a guest listener
+                </p>
+                <input
+                  className="input mb-2"
+                  placeholder="Your name"
+                  value={guestName}
+                  onChange={(e) => setGuestName(e.target.value)}
+                />
+                <button
+                  className="btn-secondary w-full"
+                  onClick={() => guestKnock(guestName.trim() || "Guest")}
+                >
+                  Ask to listen
+                </button>
+              </div>
+            )}
+            {message && <p className="text-sm text-red-600">{message}</p>}
+          </>
+        )}
 
-      {(phase === "error" || phase === "blocked") && (
-        <p className="text-sm text-rose-400">{message}</p>
-      )}
+        {(phase === "error" || phase === "blocked") && (
+          <p className="text-sm font-medium text-red-600">{message}</p>
+        )}
+      </div>
     </div>
   );
 }
@@ -290,7 +284,7 @@ function JoinInner() {
 export default function JoinPage() {
   return (
     <ClientOnly>
-      <Suspense fallback={<div className="p-6 text-center text-slate-400">Loading…</div>}>
+      <Suspense fallback={<div className="p-6 text-center text-[#7A6E5D]">Loading…</div>}>
         <JoinInner />
       </Suspense>
     </ClientOnly>

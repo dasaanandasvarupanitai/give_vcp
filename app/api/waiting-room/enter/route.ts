@@ -100,12 +100,13 @@ export async function POST(req: Request) {
     );
   }
 
-  // Open camera-kick blocks even an older admission (same rule as re-mint):
+  // Open camera-kick or host-removal blocks even an older admission:
   // only camera-on auto-readmit or a fresh host admit re-opens entry.
-  if (!byGuestId) {
+  {
+    const kickField = byGuestId ? "guestId" : "email";
     const kicks = await adminDb()
       .collection(COL.waitingRoom)
-      .where("email", "==", identity)
+      .where(kickField, "==", identity)
       .where("room", "==", room)
       .where("reason", "in", ["camera_off", "host_removed"])
       .limit(10)
@@ -122,12 +123,18 @@ export async function POST(req: Request) {
     }
   }
 
+  const canShare =
+    roomData?.allowShare === true || (roomData?.shareOk?.includes(identity) ?? false);
+  const canUnmute =
+    roomData?.allowUnmute === true || (roomData?.unmuteOk?.includes(identity) ?? false);
   const role = data.role === "student" ? "student" : "guest";
   const token = await createToken({
     identity,
     name: data.name || identity,
     room,
     role,
+    canShare,
+    canUnmute,
     metadata: { batchId: data.batchId || "", role, email: data.email || "" },
   });
 
@@ -141,7 +148,6 @@ export async function POST(req: Request) {
       classCode = batch.classCode || "";
     }
   }
-  const canShare = roomData?.allowShare === true;
 
   const sidNew = await createSession({
     identity,

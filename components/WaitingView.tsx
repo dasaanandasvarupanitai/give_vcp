@@ -121,12 +121,16 @@ export default function WaitingView({
   if (ended) {
     // Simple farewell for everyone — no links, no login.
     return (
-      <div className="flex min-h-screen items-center justify-center bg-gradient-to-b from-slate-50 to-orange-50/70 p-6">
-        <div className="card w-full max-w-md space-y-4 text-center shadow-xl">
-          <img src="/logo.png" alt="Gauravani Institute" className="mx-auto h-16 w-16 rounded-full shadow-md ring-4 ring-orange-100" />
-          <h2 className="text-xl font-bold text-slate-900">Hare Krishna</h2>
-          <p className="text-sm font-medium text-orange-700">Please accept our respectful pranam.</p>
-          <p className="text-xs text-slate-500">All glories to Srila Prabhupada.</p>
+      <div className="flex min-h-screen items-center justify-center bg-[#FAF7F2] p-6">
+        <div className="card w-full max-w-md space-y-4 text-center">
+          <img
+            src="/logo.png"
+            alt="Gauravani Institute"
+            className="mx-auto h-16 w-16 rounded-2xl border border-[#EAE2D3] object-cover shadow-sm"
+          />
+          <h2 className="text-xl font-bold text-[#2C241B]">Hare Krishna</h2>
+          <p className="text-sm font-medium text-[#6E5A40]">Please accept our respectful pranam.</p>
+          <p className="text-xs text-[#8A7D6B]">All glories to Srila Prabhupada.</p>
           <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800">
             Thank you for joining the class. The class has ended — you can close this page now.
           </div>
@@ -136,33 +140,23 @@ export default function WaitingView({
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-gradient-to-b from-slate-50 to-orange-50/70 p-6">
-      <div className="card w-full max-w-md space-y-5 text-center shadow-xl">
-        {/* Temple bell divider + institute logo */}
-        <div className="relative">
-          <img
-            src="/logo.png"
-            alt="Gauravani Institute"
-            className="mx-auto h-20 w-20 rounded-full shadow-lg ring-4 ring-orange-100"
-          />
-          <span className="absolute -bottom-1 left-1/2 h-2 w-2 -translate-x-1/2 animate-pulse rounded-full bg-amber-500" />
-        </div>
+    <div className="flex min-h-screen items-center justify-center bg-[#FAF7F2] p-6">
+      <div className="card w-full max-w-md space-y-5 text-center">
+        <img
+          src="/logo.png"
+          alt="Gauravani Institute"
+          className="mx-auto h-20 w-20 rounded-2xl border border-[#EAE2D3] object-cover shadow-sm"
+        />
 
         <div className="space-y-1">
-          <h2 className="text-xl font-bold text-slate-900">Hare Krishna</h2>
-          <p className="text-sm font-medium text-orange-700">Please accept our respectful pranam.</p>
-          <p className="text-xs text-slate-500">All glories to Srila Prabhupada.</p>
+          <h2 className="text-xl font-bold text-[#2C241B]">Hare Krishna</h2>
+          <p className="text-sm font-medium text-[#6E5A40]">Please accept our respectful pranam.</p>
+          <p className="text-xs text-[#8A7D6B]">All glories to Srila Prabhupada.</p>
         </div>
 
-        <div className="space-y-1 border-t border-slate-100 pt-4">
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Waiting Room</p>
-          {/* The waiting message — kept in a warm, clearly visible color. */}
-          <p className="text-sm font-medium text-amber-700">{note}</p>
-          <div className="mx-auto mt-2 flex w-fit items-center gap-1.5" aria-hidden>
-            <span className="h-2 w-2 animate-bounce rounded-full bg-amber-500 [animation-delay:0ms]" />
-            <span className="h-2 w-2 animate-bounce rounded-full bg-amber-500 [animation-delay:150ms]" />
-            <span className="h-2 w-2 animate-bounce rounded-full bg-amber-500 [animation-delay:300ms]" />
-          </div>
+        <div className="space-y-2 border-t border-[#EAE2D3] pt-4">
+          <p className="text-xs font-semibold uppercase tracking-wide text-[#8A7D6B]">Waiting Room</p>
+          <p className="text-sm font-medium text-[#5C4830]">{note}</p>
         </div>
 
         {isStudentTicket && reqId && !dead && <CameraArmer reqId={reqId} room={room} />}

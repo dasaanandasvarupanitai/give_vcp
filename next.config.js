@@ -30,6 +30,19 @@ const nextConfig = {
         ],
       },
       {
+        // Never allow browser/bfcache to resurrect an ended meeting room or stale session check.
+        source: "/room/:path*",
+        headers: [
+          { key: "Cache-Control", value: "no-store, no-cache, must-revalidate, max-age=0" },
+        ],
+      },
+      {
+        source: "/api/:path*",
+        headers: [
+          { key: "Cache-Control", value: "no-store, no-cache, must-revalidate, max-age=0" },
+        ],
+      },
+      {
         source: "/:path*",
         headers: securityHeaders,
       },

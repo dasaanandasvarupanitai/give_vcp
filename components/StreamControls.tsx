@@ -61,21 +61,21 @@ export default function StreamControls({
 
   if (streaming) {
     return (
-      <div className="px-3 py-2">
+      <div className="px-2 py-1.5">
         <p className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-red-600">
-          <span className="h-2 w-2 animate-pulse rounded-full bg-red-500" /> Live on air
+          <span className="h-2 w-2 rounded-full bg-red-500" /> Live on air
         </p>
         <button className="btn-danger w-full py-1.5 text-xs" disabled={busy} onClick={stop}>
           {busy ? "Stopping…" : "Stop streaming"}
         </button>
-        {msg && <p className="mt-1 text-[11px] text-slate-500">{msg}</p>}
+        {msg && <p className="mt-1 text-[11px] text-[#7A6E5D]">{msg}</p>}
       </div>
     );
   }
 
   return (
-    <div className="px-3 py-2">
-      <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+    <div className="px-2 py-1.5">
+      <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#8A7D6B]">
         Go live
       </p>
       <div className="flex gap-1.5">
@@ -96,8 +96,8 @@ export default function StreamControls({
           Facebook
         </button>
       </div>
-      <details className="mt-1">
-        <summary className="cursor-pointer text-[11px] text-slate-400">Other platform (paste RTMP)…</summary>
+      <details className="mt-1.5">
+        <summary className="cursor-pointer text-[11px] text-[#7A6E5D]">Other platform (paste RTMP)…</summary>
         <input
           className="input mt-1 py-1.5 text-xs"
           type="password"
@@ -114,7 +114,7 @@ export default function StreamControls({
           Go live (custom)
         </button>
       </details>
-      {msg && <p className="mt-1 text-[11px] leading-snug text-slate-500">{msg}</p>}
+      {msg && <p className="mt-1 text-[11px] leading-snug text-[#7A6E5D]">{msg}</p>}
     </div>
   );
 }

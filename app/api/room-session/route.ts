@@ -4,6 +4,8 @@ import { requireUser } from "@/lib/api-auth";
 import { getSession, revokeRoomSession } from "@/lib/room-sessions";
 import { COL, type RoomDoc, type WaitingRoomDoc } from "@/lib/types";
 
+export const dynamic = "force-dynamic";
+
 /**
  * GET /api/room-session?room=...
  * The room page asks the SERVER whether the holder of the rsid cookie may

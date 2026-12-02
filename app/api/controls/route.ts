@@ -8,9 +8,9 @@ import { addKickBlock } from "@/lib/kick-block";
 import { dropRoster } from "@/lib/roster-cache";
 import { setStaff } from "@/lib/room-state";
 import { wrPublish } from "@/lib/realtime";
-import { createSession, indexSession, revokeRoomSession } from "@/lib/room-sessions";
+import { createSession, indexSession, revokeAllRoomSessions, revokeRoomSession } from "@/lib/room-sessions";
 import { refreshAdminSnapshot } from "@/lib/portal";
-import { StreamOutput, StreamProtocol, TrackType } from "livekit-server-sdk";
+import { StreamOutput, StreamProtocol, TrackSource, TrackType } from "livekit-server-sdk";
 import { breakoutRoom, COL, type RoomDoc, type WaitingRoomDoc } from "@/lib/types";
 
 /**
@@ -182,6 +182,49 @@ export async function POST(req: Request) {
       return NextResponse.json({ ok: true });
     }
 
+    case "request_unmute": {
+      if (!target) return NextResponse.json({ error: "target_required" }, { status: 400 });
+      const targetIsStaff =
+        target === roomData.hostEmail || (roomData.subhosts || []).includes(target);
+      const unmuteOk = [...new Set([...(roomData.unmuteOk || []), target])];
+      await roomDoc.ref.set({ unmuteOk }, { merge: true });
+      const canTargetShare =
+        targetIsStaff ||
+        roomData.allowShare === true ||
+        (roomData.shareOk || []).includes(target);
+      const sources: TrackSource[] = [
+        TrackSource.CAMERA,
+        TrackSource.MICROPHONE,
+        ...(canTargetShare ? [TrackSource.SCREEN_SHARE] : []),
+      ];
+      // Grant MICROPHONE live on the media server so accepting the prompt unmutes immediately.
+      await svc
+        .updateParticipant(room, target, {
+          permission: {
+            canPublish: true,
+            canPublishData: true,
+            canSubscribe: true,
+            canPublishSources: sources,
+          },
+        })
+        .catch((e: unknown) => {
+          console.warn(`[controls] updateParticipant request_unmute ${target}:`, e);
+        });
+      await sendToRoom(
+        room,
+        {
+          t: "prompt",
+          promptId: `${Date.now()}-u`,
+          type: "request_unmute",
+          from: user.email,
+          name: user.name,
+          target,
+        },
+        [target]
+      );
+      return NextResponse.json({ ok: true });
+    }
+
     case "spotlight": {
       const targets = ((body.payload?.targets as string[]) || []).slice(0, 2);
       const hostErr = protectHost(targets);
@@ -218,6 +261,7 @@ export async function POST(req: Request) {
       const rawN = Number(body.payload?.n);
       const n = Number.isInteger(rawN) && rawN >= 1 && rawN <= 99 ? rawN : 1;
       const breakout = breakoutRoom(room, n);
+      await svc.createRoom({ name: breakout, emptyTimeout: 1800, departureTimeout: 1800 }).catch(() => {});
       for (const t of targets) {
         const token = await createToken({
           identity: t,
@@ -302,7 +346,10 @@ export async function POST(req: Request) {
     case "set_flags": {
       const flags: Record<string, unknown> = {};
       if (typeof body.payload?.autoMute === "boolean") flags.autoMute = body.payload.autoMute;
-      if (typeof body.payload?.allowUnmute === "boolean") flags.allowUnmute = body.payload.allowUnmute;
+      if (typeof body.payload?.allowUnmute === "boolean") {
+        flags.allowUnmute = body.payload.allowUnmute;
+        if (body.payload.allowUnmute === false) flags.unmuteOk = [];
+      }
       if (typeof body.payload?.allowShare === "boolean") flags.allowShare = body.payload.allowShare;
       await roomDoc.ref.set(flags, { merge: true });
       // Mic/screen publish permissions live in tokens → non-staff reissue once.
@@ -352,6 +399,9 @@ export async function POST(req: Request) {
     }
 
     case "end_class": {
+      // Mark the room dead FIRST so no new join/enter/admit can slip in during teardown.
+      await roomDoc.ref.set({ isLive: false, endedAt: Date.now() }, { merge: true });
+      await revokeAllRoomSessions(room).catch(() => {});
       // Stop an active public stream FIRST — the platform must see a clean
       // RTMP end, not a dead connection.
       if (roomData?.liveStream?.active && roomData.liveStream.egressId) {
@@ -439,25 +489,39 @@ export async function POST(req: Request) {
       console.log(
         `[end_class] archived ${room}: ${chatLog.length} chat, ${Object.keys(camStats).length} camera rows, ${Object.keys(sessions).length} sessions`
       );
-      await roomDoc.ref.set({ isLive: false, endedAt: Date.now() }, { merge: true });
       // Admin snapshot must flip back to "Start class" immediately.
       await refreshAdminSnapshot().catch((e) => console.error("[end_class] snapshot refresh failed:", e));
-      // Release every waiting ticket (guests + camera-kicked students) —
-      // nobody stays stranded on a waiting screen after the class ends.
+      // Clear active_sessions held for this room.
+      const activeSnap = await db
+        .collection(COL.activeSessions)
+        .where("room", "==", room)
+        .get()
+        .catch(() => null);
+      if (activeSnap && !activeSnap.empty) {
+        for (let i = 0; i < activeSnap.docs.length; i += 400) {
+          const b = db.batch();
+          activeSnap.docs.slice(i, i + 400).forEach((d) => b.delete(d.ref));
+          await b.commit().catch(() => {});
+        }
+      }
+      // End EVERY waiting/admitted/denied ticket for this room — zero guest
+      // approvals or waiting tickets ever survive class end.
       const openTickets = await db
         .collection(COL.waitingRoom)
         .where("room", "==", room)
-        .where("status", "==", "waiting")
+        .where("status", "in", ["waiting", "admitted", "denied"])
         .get()
         .catch(() => null);
       if (openTickets && !openTickets.empty) {
-        const tk = db.batch();
-        openTickets.docs.forEach((d) => {
-          tk.update(d.ref, { status: "ended" });
-          wrPublish(`wr:${d.id}`, "changed");
-        });
-        await tk.commit().catch(() => {});
-        console.log(`[end_class] released ${openTickets.size} waiting ticket(s) for ${room}`);
+        for (let i = 0; i < openTickets.docs.length; i += 400) {
+          const tk = db.batch();
+          openTickets.docs.slice(i, i + 400).forEach((d) => {
+            tk.update(d.ref, { status: "ended", token: "" });
+            wrPublish(`wr:${d.id}`, "changed");
+          });
+          await tk.commit().catch(() => {});
+        }
+        console.log(`[end_class] closed ${openTickets.size} waiting/admitted ticket(s) for ${room}`);
       }
       await sendToRoom(room, { t: "end" });
       // Let the end broadcast flush before the room dies — otherwise clients

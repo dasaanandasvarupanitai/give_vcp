@@ -67,3 +67,22 @@ export async function indexSession(room: string, identity: string, sid: string):
   // The set must die with the sessions it points at — unbounded growth.
   await roomRedis().multi().sadd(idxKey, sid).expire(idxKey, TTL_SECONDS).exec().catch(() => {});
 }
+
+/** Revoke EVERY session for a room (called on end_class so Back/refresh cannot pass). */
+export async function revokeAllRoomSessions(room: string): Promise<void> {
+  const r = roomRedis();
+  const pattern = `rsidx:${room}:*`;
+  let cursor = "0";
+  do {
+    const [next, idxKeys] = await r.scan(cursor, "MATCH", pattern, "COUNT", 100);
+    cursor = next;
+    if (idxKeys.length) {
+      const sidsNested = await Promise.all(idxKeys.map((k) => r.smembers(k).catch(() => [] as string[])));
+      const allSids = sidsNested.flat();
+      const tx = r.multi();
+      if (allSids.length) tx.del(...allSids.map(key));
+      tx.del(...idxKeys);
+      await tx.exec().catch(() => {});
+    }
+  } while (cursor !== "0");
+}

@@ -75,7 +75,7 @@ export default function CameraArmer({ reqId, room }: { reqId: string; room?: str
         ref={videoRef}
         muted
         playsInline
-        className={`mx-auto w-full max-w-xs rounded-xl border-2 border-slate-200 bg-slate-900 ${state === "on" ? "" : "hidden"}`}
+        className={`mx-auto w-full max-w-xs rounded-xl border border-[#EAE2D3] bg-[#231F1B] ${state === "on" ? "" : "hidden"}`}
       />
       {error && <p className="text-center text-xs text-red-500">{error}</p>}
     </div>

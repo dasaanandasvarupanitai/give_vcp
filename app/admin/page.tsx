@@ -151,31 +151,37 @@ function AdminHomeInner() {
     }
   };
 
+  const copyInviteLink = async (roomName: string) => {
+    const origin = window.location.origin;
+    const url = `${origin}/join?room=${encodeURIComponent(roomName)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedId(roomName);
+      setTimeout(() => setCopiedId((cur) => (cur === roomName ? "" : cur)), 2000);
+    } catch {
+      window.prompt("Copy meeting link:", url);
+    }
+  };
+
   const startClass = async (batchId: string) => {
     setStarting(batchId);
     const res = await api("/api/room/create", { body: { batchId } });
     setStarting("");
     if (res.ok) {
-      setLinks((l) => ({ ...l, [batchId]: res.data.link }));
+      const roomName = res.data.roomName as string;
+      const freshUrl = `${window.location.origin}/join?room=${encodeURIComponent(roomName)}`;
+      setLinks((l) => ({ ...l, [batchId]: freshUrl }));
+      try {
+        await navigator.clipboard.writeText(freshUrl);
+        sessionStorage.setItem("pc_link_copied", roomName);
+      } catch {
+        /* clipboard optional if browser blocks async copy */
+      }
       // Take the host straight into the class — no second click.
-      await enterAsHost(res.data.roomName, batchId);
+      await enterAsHost(roomName, batchId);
       loadAll();
     } else {
       setMsg(`Could not start the class (HTTP ${res.status}: ${res.data?.error || "unknown"}).`);
-    }
-  };
-
-  const copyInviteLink = async (batchId: string, roomName?: string) => {
-    const origin = window.location.origin;
-    const url = roomName
-      ? `${origin}/join?room=${encodeURIComponent(roomName)}&batch=${encodeURIComponent(batchId)}`
-      : `${origin}/join?batch=${encodeURIComponent(batchId)}`;
-    try {
-      await navigator.clipboard.writeText(url);
-      setCopiedId(batchId);
-      setTimeout(() => setCopiedId((cur) => (cur === batchId ? "" : cur)), 2000);
-    } catch {
-      window.prompt("Copy invite link:", url);
     }
   };
 
@@ -382,16 +388,16 @@ function AdminHomeInner() {
                     <button
                       type="button"
                       className="btn-secondary px-2.5 py-1.5 text-xs"
-                      onClick={() => copyInviteLink(r.batchId || "", r.roomName)}
-                      title="Copy invite link"
+                      onClick={() => copyInviteLink(r.roomName)}
+                      title="Copy meeting link"
                     >
-                      {copiedId === (r.batchId || "") ? (
+                      {copiedId === r.roomName ? (
                         <IconCheck className="h-3.5 w-3.5 text-emerald-600" />
                       ) : (
                         <IconCopy className="h-3.5 w-3.5" />
                       )}
                       <span className="hidden sm:inline">
-                        {copiedId === (r.batchId || "") ? "Copied" : "Copy link"}
+                        {copiedId === r.roomName ? "Copied" : "Copy link"}
                       </span>
                     </button>
                     <button
@@ -415,7 +421,7 @@ function AdminHomeInner() {
           <div>
             <h2 className="text-base font-semibold text-[#2C241B]">Active Batches</h2>
             <p className="text-xs text-[#7A6E5D]">
-              Start a new classroom session or copy the permanent student join link.
+              Each time you start a class, a brand-new unique meeting link is generated.
             </p>
           </div>
           <div className="relative w-full sm:w-64">
@@ -432,7 +438,7 @@ function AdminHomeInner() {
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {filteredBatches.map((b) => {
             const isLive = liveBatchIds.has(b.batchId) || !!b.currentRoom;
-            const isCopied = copiedId === b.batchId;
+            const isCopied = !!b.currentRoom && copiedId === b.currentRoom;
             return (
               <div
                 key={b.batchId}
@@ -478,19 +484,21 @@ function AdminHomeInner() {
                         ? "Join class"
                         : "Start class"}
                   </button>
-                  <button
-                    type="button"
-                    className="btn-secondary px-3 py-2 text-xs"
-                    onClick={() => copyInviteLink(b.batchId, b.currentRoom)}
-                    title="Copy student join link"
-                  >
-                    {isCopied ? (
-                      <IconCheck className="h-3.5 w-3.5 text-emerald-600" />
-                    ) : (
-                      <IconCopy className="h-3.5 w-3.5" />
-                    )}
-                    <span>{isCopied ? "Copied" : "Invite"}</span>
-                  </button>
+                  {b.currentRoom && (
+                    <button
+                      type="button"
+                      className="btn-secondary px-3 py-2 text-xs"
+                      onClick={() => copyInviteLink(b.currentRoom!)}
+                      title="Copy active meeting link"
+                    >
+                      {isCopied ? (
+                        <IconCheck className="h-3.5 w-3.5 text-emerald-600" />
+                      ) : (
+                        <IconCopy className="h-3.5 w-3.5" />
+                      )}
+                      <span>{isCopied ? "Copied" : "Copy link"}</span>
+                    </button>
+                  )}
                 </div>
               </div>
             );

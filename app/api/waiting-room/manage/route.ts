@@ -81,6 +81,14 @@ export async function POST(req: Request) {
 
     // admit
     const identity = data.email || data.guestId || `guest_${body.reqId}`;
+    const rd = await db.collection(COL.rooms).doc(data.room).get().catch(() => null);
+    const roomData = rd?.exists ? (rd.data() as RoomDoc) : null;
+    if (!roomData || roomData.isLive !== true) {
+      return NextResponse.json(
+        { error: "class_ended", detail: "Cannot admit into an ended class." },
+        { status: 403 }
+      );
+    }
     // The host's admit lifts the cron denylist — otherwise the next cron pass
     // would eject the freshly-admitted person (held-JWT protection).
     await clearKickBlock(data.room, identity);
@@ -89,22 +97,28 @@ export async function POST(req: Request) {
     // STUDENT (type "student") re-enters as a student — camera rule included.
     const role: "student" | "guest" =
       data.type === "student" || data.reason === "camera_off" ? "student" : "guest";
+    const canShare =
+      roomData.allowShare === true || (roomData.shareOk?.includes(identity) ?? false);
+    const canUnmute =
+      roomData.allowUnmute === true || (roomData.unmuteOk?.includes(identity) ?? false);
     const token = await createToken({
       identity,
       name: data.name || identity,
       room: data.room,
       role,
+      canShare,
+      canUnmute,
       metadata: { batchId: data.batchId || "", role, email: data.email || "" },
     });
     await ref.update({ status: "admitted", token, role });
     wrPublish(`wr:${body.reqId}`, "changed");
     console.log(`[wr] ADMIT reqId=${body.reqId} identity=${identity} room=${data.room} role=${role} by=${user.email}`);
-    // Host admission overrides any camera-kick block for this person in this
-    // class: end older waiting/denied kick tickets so the entry gates let
-    // them through. (Deny still blocks — until the host admits.)
+    // Host admission overrides any camera-kick/removal block for this person in
+    // this class only (never across meetings).
+    const kickField = data.email ? "email" : "guestId";
     const kicks = await db
       .collection(COL.waitingRoom)
-      .where("email", "==", identity)
+      .where(kickField, "==", identity)
       .where("room", "==", data.room)
       .where("reason", "in", ["camera_off", "host_removed"])
       .get()

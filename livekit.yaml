@@ -21,7 +21,11 @@ redis:
   address: redis:6379
 
 room:
+  # Students/guests must NEVER be able to auto-create a media room by
+  # reconnecting with a held JWT after the host ended the class.
+  auto_create: false
   # A refresh or a dropped host connection must never close the class:
   # an empty room stays open 30 min, so the recording egress survives and
   # the host can rejoin. Only end_class ends the class for real.
   empty_timeout: 1800
+  departure_timeout: 1800
