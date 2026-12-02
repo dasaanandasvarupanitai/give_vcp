@@ -82,7 +82,14 @@ export default function RoomPage() {
   }, []);
 
   if (!checked || !auth) {
-    return <div className="p-6 text-center text-slate-400">Connecting…</div>;
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-black text-zinc-400">
+        <div className="flex flex-col items-center gap-3">
+          <div className="h-8 w-8 animate-spin rounded-full border-2 border-zinc-700 border-t-emerald-500" />
+          <p className="text-sm font-medium tracking-wide text-zinc-300">Connecting to meeting…</p>
+        </div>
+      </div>
+    );
   }
 
   return (

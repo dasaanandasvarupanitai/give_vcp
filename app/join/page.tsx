@@ -4,7 +4,7 @@ import { Suspense, useCallback, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import ClientOnly from "@/components/ClientOnly";
 import WaitingView from "@/components/WaitingView";
-import { api, useFirebaseUser } from "@/lib/client-auth";
+import { api, signInWithGoogle, useFirebaseUser } from "@/lib/client-auth";
 
 /**
  * /join?batch=BatchA   — permanent batch link
@@ -12,9 +12,9 @@ import { api, useFirebaseUser } from "@/lib/client-auth";
  *
  * Flow: silent Google session check -> batch verification -> token -> room.
  * Guests fall to the "Others" waiting room; camera-kicked students to the
- * "Student" waiting list. There is NO login page: students arrive already
- * signed-in from the portal; a browser with no session gets the farewell
- * card (thank-you texts only, per product decision).
+ * "Student" waiting list. A browser with NO session gets the entry card
+ * ("Continue with Google" + name-only guest listener) — never a dead end:
+ * guests arrive on arbitrary devices that have never signed in here.
  */
 
 interface AuthCheck {
@@ -30,12 +30,15 @@ function JoinInner() {
   const params = useSearchParams();
   const router = useRouter();
   const { user, loading: authLoading } = useFirebaseUser();
-  const [phase, setPhase] = useState<"checking" | "waiting" | "error" | "blocked">("checking");
+  const [phase, setPhase] = useState<
+    "checking" | "need_signin" | "waiting" | "error" | "blocked"
+  >("checking");
   const [message, setMessage] = useState("");
   const [waiting, setWaiting] = useState<{ reqId: string; guestId?: string; room: string } | null>(
     null
   );
   const [kickReason, setKickReason] = useState("");
+  const [guestName, setGuestName] = useState("");
 
   const batchId = params.get("batch") || "";
   const roomParam = params.get("room") || "";
@@ -110,8 +113,62 @@ function JoinInner() {
     [user, fetchToken]
   );
 
+  // Name-only entry from the card below: no Google account needed. Works for
+  // room links AND batch links — the server resolves the batch's live room
+  // and returns it, so WaitingView polls the right room.
+  const guestKnock = useCallback(
+    async (name: string) => {
+      setMessage("");
+      const req = await api("/api/waiting-room/request", {
+        body: { room: roomParam, batchId, name },
+      });
+      if (req.ok) {
+        setMessage("The host will verify your guest listener identity and admit you.");
+        setWaiting({
+          reqId: req.data.reqId as string,
+          guestId: req.data.guestId as string | undefined,
+          room: (req.data.room as string) || roomParam,
+        });
+        setPhase("waiting");
+        return;
+      }
+      if (req.status === 403 && req.data.error === "no_live_class") {
+        setMessage("No class is live right now. Please wait for your teacher.");
+        return;
+      }
+      if (req.status === 429) {
+        setMessage("Too many requests — please wait a minute and try again.");
+        return;
+      }
+      setMessage(req.data.detail || "Could not join the waiting room. Please try again.");
+    },
+    [roomParam, batchId]
+  );
+
+  // On success the useEffect above sees the new user and continues the flow.
+  // On failure stay on the entry card with a helpful line — the name-only
+  // guest option below always remains as the no-dead-end fallback.
+  const doGoogleSignIn = useCallback(async () => {
+    setMessage("");
+    try {
+      await signInWithGoogle();
+    } catch (e) {
+      const code = (e as { code?: string })?.code || "";
+      setMessage(
+        code === "auth/popup-blocked"
+          ? "The sign-in popup was blocked. Allow popups for this site, or use the guest listener option below."
+          : code === "auth/unauthorized-domain"
+            ? "Google sign-in is not available on this address. Use the guest listener option below."
+            : "Google sign-in failed. Please try again, or use the guest listener option below."
+      );
+    }
+  }, []);
+
   const runFlow = useCallback(async () => {
-    if (!user) return; // signed-out browsers render the farewell card
+    if (!user) {
+      setPhase("need_signin"); // entry card below — Google or name-only guest
+      return;
+    }
     setPhase("checking");
     const check = await api("/api/auth-check", { body: { batchId, room: roomParam } });
     if (!check.ok) {
@@ -154,7 +211,10 @@ function JoinInner() {
   // Kick off once the Firebase session settles.
   useEffect(() => {
     if (authLoading) return;
-    if (!user) return; // farewell card below — no login page exists
+    if (!user) {
+      setPhase("need_signin"); // no session in this browser — entry card
+      return;
+    }
     runFlow();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authLoading, user]);
@@ -163,11 +223,12 @@ function JoinInner() {
   // the host decides again. No ticket state lives in the browser; the server
   // is the source of truth (HttpOnly cookie for guests, email for students).
   const reknock = useCallback(async () => {
-    if (!waiting || !user) return;
+    if (!waiting) return;
     const room = waiting.room;
+    const name = user?.displayName || guestName.trim() || "Guest";
     setWaiting(null);
-    await knock(room, batchId, user.displayName || "Guest");
-  }, [waiting, user, knock, batchId]);
+    await knock(room, batchId, name);
+  }, [waiting, user, guestName, knock, batchId]);
 
   if (phase === "waiting" && waiting) {
     return (
@@ -182,25 +243,42 @@ function JoinInner() {
     );
   }
 
-  // No login page exists. A browser with no Google session (kicked student
-  // on a fresh device, stray link, ended class) sees the farewell texts only.
-  if (!authLoading && !user) {
-    return (
-      <div className="mx-auto flex min-h-screen max-w-md flex-col items-center justify-center p-6 text-center">
-        <div className="card space-y-3">
-          <h2 className="text-lg font-bold">Hare Krishna! All glories to Srila Prabhupada!</h2>
-          <p className="text-sm text-slate-600">Thank You for joining the class.</p>
-          <p className="text-xs text-slate-400">You can close this page now.</p>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="mx-auto flex min-h-screen max-w-md flex-col items-center justify-center gap-4 p-6 text-center">
       <h1 className="text-2xl font-bold">Join class</h1>
 
       {phase === "checking" && <p className="text-slate-400">Checking your enrollment…</p>}
+
+      {phase === "need_signin" && (
+        <>
+          <p className="text-slate-400">
+            No active Google session found in this browser. Sign in once to continue.
+          </p>
+          <button className="btn-primary" onClick={() => doGoogleSignIn()}>
+            Continue with Google
+          </button>
+          {(roomParam || batchId) && (
+            <div className="mt-6 w-full border-t border-slate-800 pt-4">
+              <p className="mb-2 text-xs uppercase tracking-wide text-slate-500">
+                Or join as a guest listener
+              </p>
+              <input
+                className="input mb-2"
+                placeholder="Your name"
+                value={guestName}
+                onChange={(e) => setGuestName(e.target.value)}
+              />
+              <button
+                className="btn-ghost w-full"
+                onClick={() => guestKnock(guestName.trim() || "Guest")}
+              >
+                Ask to listen
+              </button>
+            </div>
+          )}
+          {message && <p className="text-sm text-rose-400">{message}</p>}
+        </>
+      )}
 
       {(phase === "error" || phase === "blocked") && (
         <p className="text-sm text-rose-400">{message}</p>

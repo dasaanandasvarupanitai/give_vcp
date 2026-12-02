@@ -45,11 +45,12 @@ export async function POST(req: Request) {
   if (!roomDoc.exists) return NextResponse.json({ error: "room_not_found" }, { status: 404 });
   const roomData = roomDoc.data() as RoomDoc;
 
-  // Room-scoped staff gate: portal-teacher status alone is not enough —
-  // only THIS room's host or a co-host may act on it. (go_live/stop_live
-  // additionally require the owner via requireRoomOwner.)
-  const roomStaff = new Set([roomData.hostEmail, ...(roomData.subhosts || [])].filter(Boolean) as string[]);
-  if (!roomStaff.has(user.email)) {
+  // Room-scoped staff gate: any portal teacher/admin (host) OR a promoted co-host.
+  // Multiple teachers can manage or end the meeting even if the original creator goes offline.
+  const isPortalTeacher = host;
+  const isCoHost = (roomData.subhosts || []).includes(user.email);
+  const isRoomHost = roomData.hostEmail === user.email || isPortalTeacher;
+  if (!isRoomHost && !isCoHost) {
     return NextResponse.json({ error: "not_room_staff" }, { status: 403 });
   }
 
@@ -69,20 +70,19 @@ export async function POST(req: Request) {
     },
   });
 
-  /** Only the room's OWN host may start/stop a public stream — co-hosts cannot. */
+  /** Only an authorized host (room creator or portal teacher) may start/stop a public stream or promote co-hosts. */
   const requireRoomOwner = () => {
-    if (!roomData || roomData.hostEmail !== user.email) {
+    if (!isRoomHost) {
       return NextResponse.json({ error: "host_only" }, { status: 403 });
     }
     return null;
   };
 
   /**
-   * The host is untouchable: a co-host can never kick/mute/spotlight/move/
-   * restrict the host. Only the host himself passes.
+   * Co-hosts cannot kick/mute/spotlight/move the primary host.
    */
   const protectHost = (targets: string[]) => {
-    if (roomData?.hostEmail && targets.includes(roomData.hostEmail) && user.email !== roomData.hostEmail) {
+    if (roomData?.hostEmail && targets.includes(roomData.hostEmail) && !isRoomHost) {
       return NextResponse.json({ error: "host_protected" }, { status: 403 });
     }
     return null;

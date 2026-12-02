@@ -82,27 +82,27 @@ export default function HostPanel({
     const row = (w: WaitingItem, subtitle: string) => (
       <div
         key={w.id}
-        className="flex items-center justify-between gap-2 border-b border-slate-100 px-3 py-2.5"
+        className="flex items-center justify-between gap-2 border-b border-zinc-800 px-3 py-2.5 hover:bg-zinc-850/40"
       >
         <div className="min-w-0">
-          <p className="truncate font-medium">{w.name}</p>
-          <p className="text-xs text-slate-500">{subtitle}</p>
+          <p className="truncate font-medium text-white">{w.name}</p>
+          <p className="text-xs text-zinc-400">{subtitle}</p>
         </div>
         <span className="flex shrink-0 gap-1.5">
-          <button className="btn-primary px-3 py-1.5 text-xs" onClick={() => onWaitingAct("admit", w.id)}>
+          <button className="rounded bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-white transition shadow-sm" onClick={() => onWaitingAct("admit", w.id)}>
             Admit
           </button>
-          <button className="btn-secondary px-3 py-1.5 text-xs" onClick={() => onWaitingAct("deny", w.id)}>
+          <button className="rounded border border-zinc-700 hover:bg-zinc-800 px-3 py-1.5 text-xs text-zinc-300 transition" onClick={() => onWaitingAct("deny", w.id)}>
             Deny
           </button>
         </span>
       </div>
     );
     return (
-      <div className="flex flex-col text-sm">
+      <div className="flex flex-col text-sm text-zinc-200">
         {students.length > 0 && (
           <>
-            <p className="px-3 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">
+            <p className="px-3 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-zinc-400">
               Students — readmission ({students.length})
             </p>
             {students.map((w) =>
@@ -112,14 +112,14 @@ export default function HostPanel({
         )}
         {guests.length > 0 && (
           <>
-            <p className="px-3 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">
+            <p className="px-3 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-zinc-400">
               Guests — listeners ({guests.length})
             </p>
             {guests.map((w) => row(w, "Not on this batch's roster"))}
           </>
         )}
         {waitingItems.length === 0 && (
-          <p className="px-3 py-6 text-center text-slate-400">Nobody is waiting.</p>
+          <p className="px-3 py-6 text-center text-zinc-500">Nobody is waiting.</p>
         )}
       </div>
     );
@@ -141,13 +141,13 @@ export default function HostPanel({
   };
 
   return (
-    <div className="flex h-full flex-col text-sm">
+    <div className="flex h-full flex-col text-sm text-zinc-200">
       {isStaff && (
-        <div className="p-3 pb-2">
+        <div className="p-3 pb-2 border-b border-zinc-800">
           <div className="relative">
-            <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
             <input
-              className="input py-1.5 pl-8 text-xs"
+              className="w-full rounded-lg border border-zinc-700 bg-zinc-900 py-1.5 pl-8 pr-2 text-xs text-white placeholder:text-zinc-500 outline-none focus:border-orange-500"
               placeholder="Search participants…"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
@@ -163,54 +163,54 @@ export default function HostPanel({
           return (
             <div
               key={p.identity}
-              className="group relative flex items-center gap-2.5 border-b border-slate-100 px-3 py-2.5 hover:bg-slate-50"
+              className="group relative flex items-center gap-2.5 border-b border-zinc-800/80 px-3 py-2.5 hover:bg-zinc-800/50 transition"
             >
               <span className="w-4 shrink-0 text-center" title={p.isMicrophoneEnabled ? "mic on" : "muted"}>
                 {p.isMicrophoneEnabled ? (
-                  <IconMic className="mx-auto h-3.5 w-3.5 text-emerald-600" />
+                  <IconMic className="mx-auto h-3.5 w-3.5 text-emerald-400" />
                 ) : (
                   <IconMicOff className="mx-auto h-3.5 w-3.5 text-red-500" />
                 )}
               </span>
               <span className="w-4 shrink-0 text-center" title={p.isCameraEnabled ? "camera on" : "camera off"}>
                 {p.isCameraEnabled ? (
-                  <IconVideo className="mx-auto h-3.5 w-3.5 text-slate-600" />
+                  <IconVideo className="mx-auto h-3.5 w-3.5 text-zinc-300" />
                 ) : (
                   <IconVideoOff className="mx-auto h-3.5 w-3.5 text-red-500" />
                 )}
               </span>
               {roomState.spotlight.includes(p.identity) && (
-                <IconStar className="h-3.5 w-3.5 shrink-0 text-orange-500" />
+                <IconStar className="h-3.5 w-3.5 shrink-0 text-orange-400" />
               )}
               {hands[p.identity] && (
-                <IconHand className="h-3.5 w-3.5 shrink-0 text-orange-500" title="hand raised" />
+                <IconHand className="h-3.5 w-3.5 shrink-0 text-orange-400" title="hand raised" />
               )}
               <div className="min-w-0 flex-1">
-                <p className="truncate font-medium text-slate-900">
+                <p className="truncate font-medium text-white">
                   {p.name || p.identity}
-                  {p.identity === identity && <span className="font-normal text-slate-400"> (me)</span>}
+                  {p.identity === identity && <span className="font-normal text-zinc-400"> (me)</span>}
                   {p.identity === roomState.hostEmail && (
-                    <span className="badge badge-brand ml-1.5">Host</span>
+                    <span className="ml-1.5 rounded-full bg-orange-500/20 border border-orange-500/30 px-1.5 py-0.5 text-[10px] font-bold text-orange-400">Host</span>
                   )}
-                  {isCo && <span className="badge badge-brand ml-1.5">Co-host</span>}
+                  {isCo && <span className="ml-1.5 rounded-full bg-orange-500/20 border border-orange-500/30 px-1.5 py-0.5 text-[10px] font-bold text-orange-400">Co-host</span>}
                   {guests.includes(p.identity) && (
-                    <span className="badge ml-1.5 bg-slate-100 text-slate-600">Guest</span>
+                    <span className="ml-1.5 rounded-full bg-zinc-800 border border-zinc-700 px-1.5 py-0.5 text-[10px] text-zinc-300">Guest</span>
                   )}
                   {shareOk.includes(p.identity) && (
-                    <span className="badge ml-1.5 bg-emerald-50 text-emerald-600">can share</span>
+                    <span className="ml-1.5 rounded-full bg-emerald-500/20 border border-emerald-500/30 px-1.5 py-0.5 text-[10px] text-emerald-400">can share</span>
                   )}
                 </p>
               </div>
               {isStaff && p.identity !== identity && (
                 <button
-                  className="row-hover-action shrink-0 opacity-0 transition group-hover:opacity-100"
+                  className="shrink-0 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 px-2 py-0.5 text-xs font-medium transition"
                   onClick={() => setOpenMenu((cur) => (cur === p.identity ? null : p.identity))}
                 >
                   More ▾
                 </button>
               )}
               {openMenu === p.identity && isStaff && (
-                <div className="absolute right-2 top-9 z-20 w-44 rounded-lg border border-slate-200 bg-white py-1 text-sm shadow-xl">
+                <div className="absolute right-2 top-9 z-20 w-44 rounded-xl border border-zinc-700 bg-zinc-900 py-1 text-xs text-zinc-200 shadow-2xl">
                   {[
                     { label: "Mute", run: () => act({ action: "mute_one", target: p.identity }) },
                     { label: "Ask to unmute", run: () => publish({ t: "prompt", promptId: `${Date.now()}-u`, type: "request_unmute", from: identity, name: "", target: p.identity }) },
@@ -239,8 +239,8 @@ export default function HostPanel({
                     .map((item: any) => (
                       <button
                         key={item.label}
-                        className={`block w-full px-3 py-2 text-left hover:bg-slate-100 ${
-                          item.danger ? "text-red-600" : "text-slate-700"
+                        className={`block w-full px-3 py-1.5 text-left transition hover:bg-zinc-800 ${
+                          item.danger ? "text-red-400 hover:text-red-300" : "text-zinc-200"
                         }`}
                         onClick={async () => {
                           setOpenMenu(null);
@@ -251,10 +251,10 @@ export default function HostPanel({
                       </button>
                     ))}
                   {!pStaff && (
-                    <div className="flex items-center gap-1 border-t border-slate-100 px-3 py-2 text-xs text-slate-500">
+                    <div className="flex items-center gap-1 border-t border-zinc-800 px-3 py-1.5 text-xs text-zinc-400">
                       Breakout room:
                       <select
-                        className="rounded border border-slate-200 px-1 py-0.5"
+                        className="rounded border border-zinc-700 bg-zinc-800 text-white px-1 py-0.5"
                         value={breakoutN}
                         onChange={(e) => setBreakoutN(Number(e.target.value))}
                       >
@@ -272,13 +272,13 @@ export default function HostPanel({
           );
         })}
         {filtered.length === 0 && (
-          <p className="px-3 py-6 text-center text-slate-400">No participants match.</p>
+          <p className="px-3 py-6 text-center text-zinc-500">No participants match.</p>
         )}
       </div>
 
       {isStaff && batchId && (
-        <div className="border-t border-slate-200 p-3">
-          <button className="btn-secondary w-full" onClick={invite}>
+        <div className="border-t border-zinc-800 p-3">
+          <button className="w-full flex items-center justify-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 hover:bg-zinc-700 py-2 text-xs font-semibold text-white transition shadow" onClick={invite}>
             {copied ? "Invite link copied ✓" : "Invite (copy link)"}
           </button>
         </div>

@@ -21,16 +21,28 @@ import WaitingView from "./WaitingView";
 import type { WaitingItem } from "./HostPanel";
 import { api, idToken, useFirebaseUser } from "@/lib/client-auth";
 import {
+  IconAudioBars,
   IconCamera,
+  IconChevronDown,
+  IconChevronLeft,
+  IconChevronRight,
+  IconChevronUp,
+  IconCopy,
   IconHand,
+  IconInfo,
   IconLeave,
   IconMaximize,
   IconMessage,
   IconMic,
   IconMicOff,
+  IconMoreHorizontal,
+  IconPin,
   IconRecord,
   IconScreenShare,
   IconShield,
+  IconShieldCheck,
+  IconSmile,
+  IconStar,
   IconStop,
   IconUsers,
   IconVideo,
@@ -63,6 +75,7 @@ interface PendingRequest {
 export type ChannelMsg =
   | { t: "chat"; id: string; from: string; name: string; text: string; to: string; at: number }
   | { t: "hand"; identity: string; raised: boolean }
+  | { t: "react"; emoji: string; from: string; name?: string }
   | { t: "prompt"; promptId: string; type: "request_unmute" | "request_camera"; from: string; name: string; target: string }
   | { t: "ack"; promptId: string; accepted: boolean; from: string }
   | { t: "spotlight"; targets: string[] }
@@ -340,6 +353,32 @@ function RoomContent({
   const [waitingItems, setWaitingItems] = useState<WaitingItem[]>([]);
   const [localPins, setLocalPins] = useState<string[]>([]);
 
+  // Zoom layout state
+  const [infoOpen, setInfoOpen] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [reactOpen, setReactOpen] = useState(false);
+  const [reactions, setReactions] = useState<Array<{ id: string; emoji: string; name: string }>>([]);
+  const [audioMenuOpen, setAudioMenuOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const filmstripRef = useRef<HTMLDivElement>(null);
+
+  const scrollFilmstrip = (dir: "left" | "right") => {
+    if (filmstripRef.current) {
+      filmstripRef.current.scrollBy({ left: dir === "left" ? -240 : 240, behavior: "smooth" });
+    }
+  };
+
+  const triggerReaction = (emoji: string) => {
+    setReactOpen(false);
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const senderName = user?.displayName || user?.email || auth.identity;
+    send({ t: "react", emoji, from: auth.identity, name: senderName });
+    setReactions((prev) => [...prev, { id, emoji, name: senderName }]);
+    setTimeout(() => {
+      setReactions((prev) => prev.filter((r) => r.id !== id));
+    }, 3000);
+  };
+
   // Live room state — init from the token snapshot, then updated purely over
   // the data channel. ZERO Firestore reads during the class.
   const [hostEmail, setHostEmail] = useState(auth.hostEmail || "");
@@ -464,6 +503,16 @@ function RoomContent({
         }
         case "hand": {
           setHands((h) => ({ ...h, [msg.identity]: msg.raised }));
+          break;
+        }
+        case "react": {
+          const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+          const emoji = msg.emoji || "👍";
+          const senderName = msg.name || "";
+          setReactions((prev) => [...prev, { id, emoji, name: senderName }]);
+          setTimeout(() => {
+            setReactions((prev) => prev.filter((r) => r.id !== id));
+          }, 3000);
           break;
         }
         case "prompt": {
@@ -792,115 +841,274 @@ function RoomContent({
     setTab((cur) => (cur === t ? "none" : t));
 
   return (
-    <div className="room-root flex flex-col bg-white">
-      <header className="room-header">
-        <div className="flex min-w-0 items-center gap-3">
-          <img
-            src="/logo.png"
-            alt="Gauravani Institute"
-            className="h-8 w-8 shrink-0 rounded-full"
-          />
+    <div className="room-root flex flex-col bg-black text-white">
+      {/* Zoom-style Dark Header */}
+      <header className="zoom-header">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+          {/* Zoom Info dropdown toggle */}
+          <div className="relative">
+            <button
+              onClick={() => setInfoOpen((v) => !v)}
+              className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-zinc-800 text-zinc-300 hover:text-white transition"
+              title="Meeting Information"
+            >
+              <IconInfo className="h-4 w-4" />
+            </button>
+            {infoOpen && (
+              <div className="absolute left-0 top-9 z-50 w-72 rounded-xl border border-zinc-700 bg-zinc-900 p-3 shadow-2xl text-xs text-zinc-200">
+                <div className="flex items-center justify-between pb-2 border-b border-zinc-800">
+                  <span className="font-semibold text-white">Meeting Info</span>
+                  <button onClick={() => setInfoOpen(false)} className="text-zinc-400 hover:text-white">✕</button>
+                </div>
+                <div className="space-y-2 mt-2">
+                  <div>
+                    <p className="text-zinc-400 text-[10px] uppercase font-bold">Topic</p>
+                    <p className="font-medium text-white truncate">{auth.batchName || room}</p>
+                  </div>
+                  <div>
+                    <p className="text-zinc-400 text-[10px] uppercase font-bold">Host</p>
+                    <p className="text-zinc-300 truncate">{hostEmail || "Teacher"}</p>
+                  </div>
+                  <div>
+                    <p className="text-zinc-400 text-[10px] uppercase font-bold">Meeting ID</p>
+                    <p className="font-mono text-zinc-300">{room}</p>
+                  </div>
+                  <div className="pt-1">
+                    <button
+                      onClick={() => {
+                        const link = `${window.location.origin}/join?room=${encodeURIComponent(room)}&batch=${encodeURIComponent(batchId)}`;
+                        navigator.clipboard.writeText(link);
+                        setCopiedLink(true);
+                        setTimeout(() => setCopiedLink(false), 2000);
+                      }}
+                      className="w-full flex items-center justify-center gap-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 py-1.5 text-white transition font-medium"
+                    >
+                      <IconCopy className="h-3.5 w-3.5" />
+                      {copiedLink ? "Link Copied!" : "Copy Invite Link"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Green Shield Icon matching Zoom */}
+          <div className="flex items-center text-emerald-400" title="Enhanced End-to-End Encryption">
+            <IconShieldCheck className="h-4 w-4" />
+          </div>
+
+          {/* Meeting Title */}
           <div className="min-w-0">
-            <h1 className="truncate text-sm font-semibold leading-tight text-slate-900">
-              {auth.batchName || room}
+            <h1 className="truncate text-xs sm:text-sm font-semibold tracking-tight text-zinc-200">
+              {auth.batchName ? `${auth.batchName}'s Meeting` : (hostEmail ? `${hostEmail.split("@")[0]}'s Zoom Meeting` : `${room} Meeting`)}
             </h1>
-            <p className="hidden text-xs text-slate-500 sm:block">
-              {auth.role}
-              {recordingActive ? " · recording" : ""}
-            </p>
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          {screens.length > 0 && (
-            <span className="badge badge-brand">
-              {screens[0].participant.name || "Someone"} is sharing screen
+
+        {/* Center: Badges */}
+        <div className="hidden sm:flex items-center gap-2">
+          {recordingActive && (
+            <span className="zoom-badge zoom-badge-red">
+              <span className="h-2 w-2 rounded-full bg-red-500 animate-ping" />
+              Recording
             </span>
           )}
-          {recordingActive && <span className="badge badge-red">● Recording</span>}
-          {streamingActive && <span className="badge badge-red">● Live on air</span>}
-          {banner && <span className="badge badge-brand">{banner}</span>}
+          {streamingActive && (
+            <span className="zoom-badge zoom-badge-red">
+              <span className="h-2 w-2 rounded-full bg-red-500" />
+              Live
+            </span>
+          )}
+          {screens.length > 0 && (
+            <span className="zoom-badge zoom-badge-active">
+              Screen Shared
+            </span>
+          )}
+          {banner && <span className="zoom-badge">{banner}</span>}
         </div>
-      </header>
 
-      <div className="relative flex flex-1 overflow-hidden">
-        <div className="stage relative">
-          {/* Floating stage controls, Zoom-style top-right */}
-          <div className="absolute right-2 top-2 z-10 flex gap-1 rounded-lg bg-white/95 p-1 shadow">
+        {/* Right side: View selector and Fullscreen */}
+        <div className="flex items-center gap-1.5">
+          <div className="flex items-center bg-zinc-900 border border-zinc-800 rounded-lg p-0.5">
             <button
-              className={`rounded px-2.5 py-1 text-xs font-medium ${view === "speaker" ? "bg-orange-500 text-white" : "text-slate-600 hover:bg-slate-100"}`}
               onClick={() => {
                 setViewManual(true);
                 setView("speaker");
               }}
+              className={`rounded px-2.5 py-1 text-xs font-medium transition ${
+                view === "speaker" ? "bg-zinc-700 text-white shadow-sm" : "text-zinc-400 hover:text-white"
+              }`}
             >
               Speaker
             </button>
             <button
-              className={`rounded px-2.5 py-1 text-xs font-medium ${view === "gallery" ? "bg-orange-500 text-white" : "text-slate-600 hover:bg-slate-100"}`}
               onClick={() => {
                 setViewManual(true);
                 setView("gallery");
               }}
+              className={`rounded px-2.5 py-1 text-xs font-medium transition ${
+                view === "gallery" ? "bg-zinc-700 text-white shadow-sm" : "text-zinc-400 hover:text-white"
+              }`}
             >
               Gallery
             </button>
-            <button
-              className="rounded px-2.5 py-1 text-slate-600 hover:bg-slate-100"
-              title="Full screen"
-              onClick={() => {
-                if (document.fullscreenElement) document.exitFullscreen();
-                else document.documentElement.requestFullscreen().catch(() => {});
-              }}
-            >
-              <IconMaximize className="h-4 w-4" />
-            </button>
           </div>
 
+          <button
+            onClick={() => {
+              if (document.fullscreenElement) document.exitFullscreen();
+              else document.documentElement.requestFullscreen().catch(() => {});
+            }}
+            className="flex h-7 w-7 items-center justify-center rounded-lg hover:bg-zinc-800 text-zinc-400 hover:text-white transition"
+            title="Toggle fullscreen"
+          >
+            <IconMaximize className="h-4 w-4" />
+          </button>
+        </div>
+      </header>
+
+      <div className="relative flex flex-1 overflow-hidden">
+        {/* Zoom Main Stage */}
+        <div className="zoom-stage">
+          {/* Floating live reactions display */}
+          {reactions.length > 0 && (
+            <div className="pointer-events-none absolute bottom-12 left-6 z-40 flex flex-col gap-2">
+              {reactions.map((r) => (
+                <div key={r.id} className="flex items-center gap-2 rounded-full bg-black/80 border border-white/10 px-3 py-1.5 text-white backdrop-blur shadow-xl animate-bounce">
+                  <span className="text-2xl">{r.emoji}</span>
+                  {r.name && <span className="text-xs font-medium text-zinc-300">{r.name}</span>}
+                </div>
+              ))}
+            </div>
+          )}
+
           {screens.length > 0 ? (
-            <>
-              <ParticipantTile
-                key={screens[0].participant.identity + "-share"}
-                trackRef={screens[0]}
-                isLocal={screens[0].participant.identity === auth.identity}
-                handRaised={false}
-                isSpotlighted={false}
-                isLocallyPinned={false}
-                big
-                fill
-              />
-              <div className="mt-3 grid auto-rows-min grid-cols-4 gap-2 sm:grid-cols-6 lg:grid-cols-8">
-                {pagedTiles.map((t) => (
-                  <ParticipantTile
-                    key={t.participant.identity}
-                    trackRef={t}
-                    isLocal={t.participant.identity === auth.identity}
-                    handRaised={!!hands[t.participant.identity]}
-                    isSpotlighted={false}
-                    isLocallyPinned={false}
-                  />
-                ))}
+            /* Screen Sharing Mode */
+            <div className="flex-1 flex flex-col overflow-hidden">
+              <div className="flex-1 relative flex items-center justify-center bg-black p-2 overflow-hidden">
+                <ParticipantTile
+                  key={screens[0].participant.identity + "-share"}
+                  trackRef={screens[0]}
+                  isLocal={screens[0].participant.identity === auth.identity}
+                  handRaised={false}
+                  isSpotlighted={false}
+                  isLocallyPinned={false}
+                  big
+                  fill
+                />
               </div>
-              {galleryPages > 1 && <GalleryPager page={safeGalleryPage} pages={galleryPages} onPage={setGalleryPage} />}
-            </>
-          ) : view === "speaker" && speakerTile ? (
-            <div className="flex h-full w-full items-center justify-center">
-              <ParticipantTile
-                key={speakerTile.participant.identity}
-                trackRef={speakerTile}
-                isLocal={speakerTile.participant.identity === auth.identity}
-                handRaised={!!hands[speakerTile.participant.identity]}
-                isSpotlighted={spotlighted.includes(speakerTile.participant.identity)}
-                isLocallyPinned={localPins.includes(speakerTile.participant.identity)}
-                big
-                fill
-                onLocalPin={() => setLocalPins((p) => [...p, speakerTile.participant.identity])}
-                onUnpin={() => setLocalPins((p) => p.filter((x) => x !== speakerTile.participant.identity))}
-              />
+              {/* Filmstrip under screen share */}
+              <div className="zoom-filmstrip border-t border-zinc-900">
+                <div ref={filmstripRef} className="zoom-filmstrip-scroll px-4 w-full">
+                  {allTiles.map((t) => (
+                    <div
+                      key={t.participant.identity}
+                      onClick={() => setLocalPins([t.participant.identity])}
+                      className="cursor-pointer"
+                    >
+                      <ParticipantTile
+                        trackRef={t}
+                        thumbnail
+                        isLocal={t.participant.identity === auth.identity}
+                        handRaised={!!hands[t.participant.identity]}
+                        isSpotlighted={spotlighted.includes(t.participant.identity)}
+                        isLocallyPinned={localPins.includes(t.participant.identity)}
+                        onLocalPin={() => setLocalPins([t.participant.identity])}
+                        onUnpin={() => setLocalPins((p) => p.filter((x) => x !== t.participant.identity))}
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          ) : view === "speaker" ? (
+            /* Speaker View with Top Filmstrip Carousel (Matching the user screenshot!) */
+            <div className="flex-1 flex flex-col overflow-hidden">
+              {allTiles.length > 1 && (
+                <div className="zoom-filmstrip">
+                  <button
+                    onClick={() => scrollFilmstrip("left")}
+                    className="absolute left-1 z-20 flex h-7 w-7 items-center justify-center rounded-full bg-black/80 text-white shadow hover:bg-zinc-800 transition"
+                    title="Previous participants"
+                  >
+                    <IconChevronLeft className="h-4 w-4" />
+                  </button>
+
+                  <div ref={filmstripRef} className="zoom-filmstrip-scroll px-8 w-full">
+                    {allTiles.map((t) => (
+                      <div
+                        key={t.participant.identity}
+                        onClick={() => setLocalPins([t.participant.identity])}
+                        className="cursor-pointer"
+                      >
+                        <ParticipantTile
+                          trackRef={t}
+                          thumbnail
+                          isLocal={t.participant.identity === auth.identity}
+                          handRaised={!!hands[t.participant.identity]}
+                          isSpotlighted={spotlighted.includes(t.participant.identity)}
+                          isLocallyPinned={localPins.includes(t.participant.identity)}
+                          onLocalPin={() => setLocalPins([t.participant.identity])}
+                          onUnpin={() => setLocalPins((p) => p.filter((x) => x !== t.participant.identity))}
+                        />
+                      </div>
+                    ))}
+                  </div>
+
+                  <button
+                    onClick={() => scrollFilmstrip("right")}
+                    className="absolute right-1 z-20 flex h-7 w-7 items-center justify-center rounded-full bg-black/80 text-white shadow hover:bg-zinc-800 transition"
+                    title="Next participants"
+                  >
+                    <IconChevronRight className="h-4 w-4" />
+                  </button>
+                </div>
+              )}
+
+              {/* Main Center Video Stage */}
+              <div className="relative flex-1 flex items-center justify-center bg-black p-2 overflow-hidden">
+                {speakerTile ? (
+                  <div className="relative h-full w-full flex items-center justify-center">
+                    <ParticipantTile
+                      key={speakerTile.participant.identity}
+                      trackRef={speakerTile}
+                      isLocal={speakerTile.participant.identity === auth.identity}
+                      handRaised={!!hands[speakerTile.participant.identity]}
+                      isSpotlighted={spotlighted.includes(speakerTile.participant.identity)}
+                      isLocallyPinned={localPins.includes(speakerTile.participant.identity)}
+                      big
+                      fill
+                      onLocalPin={() => setLocalPins([speakerTile.participant.identity])}
+                      onUnpin={() => setLocalPins((p) => p.filter((x) => x !== speakerTile.participant.identity))}
+                    />
+
+                    {/* Top-left "Remove Pin" button if pinned or spotlighted */}
+                    {(localPins.includes(speakerTile.participant.identity) || spotlighted.includes(speakerTile.participant.identity)) && (
+                      <div className="absolute top-3 left-3 z-20">
+                        <button
+                          onClick={() => {
+                            setLocalPins((p) => p.filter((x) => x !== speakerTile.participant.identity));
+                          }}
+                          className="rounded bg-black/75 backdrop-blur border border-white/10 px-2.5 py-1 text-xs font-medium text-white shadow hover:bg-zinc-900 transition flex items-center gap-1.5"
+                        >
+                          <IconPin className="h-3 w-3 text-blue-400" />
+                          Remove Pin
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="flex h-full items-center justify-center text-sm text-zinc-500">
+                    Waiting for participants…
+                  </div>
+                )}
+              </div>
             </div>
           ) : (
-            <>
+            /* Gallery Grid View */
+            <div className="flex-1 overflow-y-auto p-3">
               {mainTiles.length > 0 && (
-                <div className={mainTiles.length === 1 ? "mx-auto w-full max-w-4xl" : "grid grid-cols-2 gap-3"}>
+                <div className={mainTiles.length === 1 ? "mx-auto w-full max-w-4xl mb-3" : "grid grid-cols-2 gap-2.5 mb-3"}>
                   {mainTiles.map((t) => (
                     <ParticipantTile
                       key={t.participant.identity}
@@ -916,7 +1124,7 @@ function RoomContent({
                   ))}
                 </div>
               )}
-              <div className="grid auto-rows-min grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+              <div className="grid auto-rows-min grid-cols-1 gap-2.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
                 {pagedTiles.map((t) => (
                   <ParticipantTile
                     key={t.participant.identity}
@@ -931,19 +1139,19 @@ function RoomContent({
                 ))}
               </div>
               {galleryPages > 1 && <GalleryPager page={safeGalleryPage} pages={galleryPages} onPage={setGalleryPage} />}
-            </>
-          )}
-          {participants.length === 0 && (
-            <div className="flex h-full items-center justify-center text-sm text-slate-400">
-              Waiting for participants…
+              {participants.length === 0 && (
+                <div className="flex h-full items-center justify-center text-sm text-zinc-500 py-24">
+                  Waiting for participants…
+                </div>
+              )}
             </div>
           )}
         </div>
 
         {/* Dockable side panel — full-screen overlay on phones, docked on desktop */}
         {tab !== "none" && (tab !== "chat" || user) && (
-          <aside className="sidebar fixed inset-0 z-40 flex-col md:static md:z-0 md:flex md:w-80">
-            <div className="sidebar-tabs">
+          <aside className="sidebar fixed inset-0 z-40 flex-col md:static md:z-0 md:flex md:w-80 border-l border-zinc-800 bg-[#121216] text-white shadow-2xl">
+            <div className="sidebar-tabs border-b border-zinc-800 bg-[#0e0e11]">
               <button
                 className={`sidebar-tab ${tab === "participants" ? "sidebar-tab-active" : ""}`}
                 onClick={() => toggleTab("participants")}
@@ -955,9 +1163,9 @@ function RoomContent({
                   className={`relative sidebar-tab ${tab === "waiting" ? "sidebar-tab-active" : ""}`}
                   onClick={() => toggleTab("waiting")}
                 >
-                  Waiting room ({waitingItems.length})
+                  Waiting ({waitingItems.length})
                   {tab !== "waiting" && waitingItems.length > 0 && (
-                    <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-orange-500" />
+                    <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-orange-500 animate-pulse" />
                   )}
                 </button>
               )}
@@ -968,21 +1176,21 @@ function RoomContent({
                 >
                   Chat
                   {totalUnread > 0 && (
-                    <span className="absolute right-1.5 top-1/2 flex h-4 min-w-4 -translate-y-1/2 items-center justify-center rounded-full bg-orange-500 px-1 text-[10px] font-bold text-white">
+                    <span className="absolute right-1.5 top-1/2 flex h-4 min-w-4 -translate-y-1/2 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white">
                       {totalUnread > 99 ? "99+" : totalUnread}
                     </span>
                   )}
                 </button>
               )}
               <button
-                className="px-3 text-lg text-slate-400 hover:text-slate-700 md:hidden"
+                className="px-3 text-lg text-zinc-400 hover:text-white md:hidden"
                 onClick={() => setTab("none")}
                 title="Close panel"
               >
                 ✕
               </button>
             </div>
-            <div className="sidebar-body flex flex-col">
+            <div className="sidebar-body flex flex-col bg-[#121216]">
               {tab === "participants" && (
                 <HostPanel
                   room={room}
@@ -1043,213 +1251,254 @@ function RoomContent({
         )}
       </div>
 
-      {/* Zoom-style bottom toolbar */}
+      {/* Zoom-style Dark Bottom Toolbar */}
       <footer className="ctlbar">
-        {!isListener && (
+        {/* Left: Audio & Video Controls with Zoom Chevrons */}
+        <div className="ctl-group-left gap-1 sm:gap-2">
+          {!isListener && (
+            <div className="ctl-btn-split relative">
+              <button
+                className={`ctl-btn ${micOn ? "" : "danger"}`}
+                onClick={toggleMic}
+                title={micOn ? "Mute" : "Unmute"}
+              >
+                <span className="ctl-btn-icon">
+                  {micOn ? <IconMic className="h-5 w-5 text-zinc-100" /> : <IconMicOff className="h-5 w-5 text-red-500" />}
+                </span>
+                <span className="ctl-btn-label">{micOn ? "Mute" : "Unmute"}</span>
+              </button>
+              <button
+                onClick={() => setAudioMenuOpen((v) => !v)}
+                className="px-1 py-3 text-zinc-400 hover:text-white"
+                title="Audio settings"
+              >
+                <IconChevronUp className="h-3.5 w-3.5" />
+              </button>
+              {audioMenuOpen && (
+                <div className="fixed bottom-20 left-2 z-50 w-56 rounded-xl border border-zinc-700 bg-zinc-900 p-2 shadow-2xl text-xs text-zinc-200">
+                  <p className="px-2 py-1 text-[10px] font-bold uppercase text-zinc-400">Audio Controls</p>
+                  <button
+                    onClick={() => {
+                      setAudioMenuOpen(false);
+                      toggleMic();
+                    }}
+                    className="w-full text-left px-2 py-1.5 rounded hover:bg-zinc-800 font-medium"
+                  >
+                    {micOn ? "Mute My Microphone" : "Unmute My Microphone"}
+                  </button>
+                  {isStaff && (
+                    <>
+                      <div className="my-1 border-t border-zinc-800" />
+                      <button
+                        onClick={() => {
+                          setAudioMenuOpen(false);
+                          api("/api/controls", { body: { action: "mute_all", room } });
+                        }}
+                        className="w-full text-left px-2 py-1.5 rounded hover:bg-zinc-800 text-red-400 font-medium"
+                      >
+                        Mute All Participants
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {!isListener && (
+            <div className="ctl-btn-split relative">
+              <button
+                className={`ctl-btn ${camOn ? "" : "danger"}`}
+                onClick={toggleCam}
+                title={camOn ? "Stop Video" : "Start Video"}
+              >
+                <span className="ctl-btn-icon">
+                  {camOn ? <IconVideo className="h-5 w-5 text-zinc-100" /> : <IconVideoOff className="h-5 w-5 text-red-500" />}
+                </span>
+                <span className="ctl-btn-label">{camOn ? "Stop Video" : "Start Video"}</span>
+              </button>
+              <button
+                onClick={() => setBgMenu((v) => !v)}
+                className="px-1 py-3 text-zinc-400 hover:text-white"
+                title="Virtual backgrounds"
+              >
+                <IconChevronUp className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Center: Participants, Chat, React, Share, Hand, More */}
+        <div className="ctl-group-center">
+          {/* Participants */}
           <button
-            className={`ctl ${micOn ? "" : "ctl-off"}`}
-            onClick={toggleMic}
-            title={micOn ? "Mute microphone" : "Unmute microphone"}
+            className={`ctl-btn ${tab === "participants" ? "active" : ""}`}
+            onClick={() => toggleTab("participants")}
+            title="Participants"
           >
-            {micOn ? <IconMic className="ctl-icon h-5 w-5" /> : <IconMicOff className="ctl-icon h-5 w-5" />}
-            <span className="ctl-label">{micOn ? "Mute" : "Unmute"}</span>
+            <span className="ctl-btn-icon relative">
+              <IconUsers className="h-5 w-5" />
+              <span className="absolute -top-1 -right-2 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-zinc-700 px-1 text-[9px] font-bold text-white">
+                {participants.length}
+              </span>
+            </span>
+            <span className="ctl-btn-label">Participants</span>
           </button>
-        )}
-        {!isListener && (
+
+          {/* Chat */}
           <button
-            className={`ctl ${camOn ? "" : "ctl-off"}`}
-            onClick={toggleCam}
-            title={camOn ? "Stop camera" : "Start camera"}
-          >
-            {camOn ? <IconVideo className="ctl-icon h-5 w-5" /> : <IconVideoOff className="ctl-icon h-5 w-5" />}
-            <span className="ctl-label">{camOn ? "Stop video" : "Start video"}</span>
-          </button>
-        )}
-        <button
-          className={`ctl ${handUp ? "ctl-active" : ""}`}
-          onClick={toggleHand}
-          title={handUp ? "Lower hand" : "Raise hand"}
-        >
-          <IconHand className={`ctl-icon h-5 w-5 ${handUp ? "rotate-12" : ""}`} />
-          <span className="ctl-label">{handUp ? "Lower hand" : "Raise hand"}</span>
-        </button>
-        <button
-          className={`ctl ${tab === "participants" ? "ctl-active" : ""}`}
-          onClick={() => toggleTab("participants")}
-          title="Participants"
-        >
-          <IconUsers className="ctl-icon h-5 w-5" />
-          <span className="ctl-label">Participants ({participants.length})</span>
-        </button>
-        {user && (
-          <button
-            className={`ctl relative ${tab === "chat" ? "ctl-active" : ""}`}
+            className={`ctl-btn ${tab === "chat" ? "active" : ""}`}
             onClick={() => toggleTab("chat")}
             title="Chat"
           >
-            <IconMessage className="ctl-icon h-5 w-5" />
-            <span className="ctl-label">Chat</span>
-            {totalUnread > 0 && (
-              <span className="absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-orange-500 px-1 text-[10px] font-bold text-white md:right-0.5 md:top-0.5">
-                {totalUnread > 99 ? "99+" : totalUnread}
-              </span>
-            )}
+            <span className="ctl-btn-icon relative">
+              <IconMessage className="h-5 w-5" />
+              {totalUnread > 0 && (
+                <span className="absolute -top-1 -right-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white animate-pulse">
+                  {totalUnread > 99 ? "99+" : totalUnread}
+                </span>
+              )}
+            </span>
+            <span className="ctl-btn-label">Chat</span>
           </button>
-        )}
-        {(auth.canShare || isStaff) && (
-          <button
-            className={`ctl ${sharing ? "ctl-active" : ""}`}
-            onClick={toggleShare}
-            title={sharing ? "Stop sharing" : "Share your screen"}
-          >
-            <IconScreenShare className="ctl-icon h-5 w-5" />
-            <span className="ctl-label">{sharing ? "Stop share" : "Share"}</span>
-          </button>
-        )}
-        {isStaff && (
+
+          {/* Reactions matching Zoom */}
           <div className="relative">
             <button
-              className={`ctl ${hostMenu ? "ctl-active" : ""}`}
-              onClick={() => {
-                setHostMenu((v) => !v);
-                setBgMenu(false);
-              }}
-              title="Host tools"
+              className={`ctl-btn ${reactOpen ? "active" : ""}`}
+              onClick={() => setReactOpen((v) => !v)}
+              title="Reactions"
             >
-              <IconShield className="ctl-icon h-5 w-5" />
-              <span className="ctl-label">Host tools</span>
+              <span className="ctl-btn-icon">
+                <IconSmile className="h-5 w-5" />
+              </span>
+              <span className="ctl-btn-label">React</span>
             </button>
-            {hostMenu && (
-              <div className="fixed bottom-20 left-1/2 z-50 w-72 -translate-x-1/2 rounded-xl border border-slate-200 bg-white p-2 shadow-xl">
-                <label className="flex cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-sm hover:bg-slate-100">
-                  <span>Allow students to unmute</span>
-                  <input
-                    type="checkbox"
-                    className="h-4 w-4 accent-orange-500"
-                    checked={flags.allowUnmute === true}
-                    onChange={(e) => setFlag("allowUnmute", e.target.checked)}
-                  />
-                </label>
-                <label className="flex cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-sm hover:bg-slate-100">
-                  <span>Allow students to share screen</span>
-                  <input
-                    type="checkbox"
-                    className="h-4 w-4 accent-orange-500"
-                    checked={flags.allowShare === true}
-                    onChange={(e) => setFlag("allowShare", e.target.checked)}
-                  />
-                </label>
-                <div className="my-1 border-t border-slate-100" />
-                <button
-                  className="flex w-full items-center gap-2.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-left text-sm shadow-sm transition hover:border-orange-300 hover:bg-orange-50"
-                  disabled={!!recBusy}
-                  onClick={async () => {
-                    if (recBusy) return;
-                    const action = recordingActive ? "stop" : "start";
-                    setRecBusy(action === "start" ? "starting" : "stopping");
-                    setRecordingActive(action === "start");
-                    const res = await api("/api/egress", { body: { action, room } });
-                    setRecBusy(null);
-                    if (!res.ok) {
-                      setRecordingActive(false);
-                      setBanner(res.data?.detail || res.data?.error || "Recording failed");
-                    }
-                  }}
-                >
-                  {recBusy === "starting" || recBusy === "stopping" ? "…" : recordingActive ? (
-                    <IconStop className="h-4 w-4 text-red-500" />
-                  ) : (
-                    <IconRecord className="h-4 w-4 text-red-500" />
-                  )}
-                  {recBusy === "starting"
-                    ? "Starting…"
-                    : recBusy === "stopping"
-                      ? "Stopping…"
-                      : recordingActive
-                        ? "Stop recording"
-                        : "Record class audio"}
-                </button>
-                <div className="my-1 border-t border-slate-100" />
-                <StreamControls identity={auth.identity} hostEmail={hostEmail} streaming={streamingActive} />
+            {reactOpen && (
+              <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 rounded-full border border-zinc-700 bg-zinc-900/95 backdrop-blur px-3.5 py-2 shadow-2xl">
+                {["👍", "👏", "❤️", "😂", "😮", "🎉", "🙏"].map((emoji) => (
+                  <button
+                    key={emoji}
+                    onClick={() => triggerReaction(emoji)}
+                    className="text-2xl hover:scale-125 transition active:scale-95 p-1"
+                  >
+                    {emoji}
+                  </button>
+                ))}
               </div>
             )}
           </div>
-        )}
-        {!isListener && (
+
+          {/* Share Screen */}
+          {(auth.canShare || isStaff) && (
+            <button
+              className={`ctl-btn ${sharing ? "active text-emerald-400" : ""}`}
+              onClick={toggleShare}
+              title={sharing ? "Stop Sharing" : "Share Screen"}
+            >
+              <span className="ctl-btn-icon text-emerald-500">
+                <IconScreenShare className="h-5 w-5" />
+              </span>
+              <span className="ctl-btn-label text-emerald-400">{sharing ? "Stop Share" : "Share"}</span>
+            </button>
+          )}
+
+          {/* Raise Hand */}
+          <button
+            className={`ctl-btn ${handUp ? "active text-orange-400" : ""}`}
+            onClick={toggleHand}
+            title={handUp ? "Lower Hand" : "Raise Hand"}
+          >
+            <span className="ctl-btn-icon">
+              <IconHand className={`h-5 w-5 ${handUp ? "text-orange-400" : ""}`} />
+            </span>
+            <span className="ctl-btn-label">{handUp ? "Lower Hand" : "Raise Hand"}</span>
+          </button>
+
+          {/* More menu (Host controls, Recording, Streaming, Backgrounds) */}
           <div className="relative">
             <button
-              className={`ctl ${bgMenu ? "ctl-active" : ""}`}
-              onClick={() => {
-                setBgMenu((v) => !v);
-                setHostMenu(false);
-              }}
-              title="Virtual background"
+              className={`ctl-btn ${moreMenuOpen ? "active" : ""}`}
+              onClick={() => setMoreMenuOpen((v) => !v)}
+              title="More Options"
             >
-              <IconCamera className="ctl-icon h-5 w-5" />
-              <span className="ctl-label">Background</span>
+              <span className="ctl-btn-icon">
+                <IconMoreHorizontal className="h-5 w-5" />
+              </span>
+              <span className="ctl-btn-label">More</span>
             </button>
-            {bgMenu && (
-              <div className="fixed bottom-20 left-1/2 z-50 w-64 -translate-x-1/2 rounded-xl border border-slate-200 bg-white p-3 shadow-xl">
-                <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
-                  Background
-                </p>
-                <div className="grid grid-cols-3 gap-2">
-                  <button
-                    className={`overflow-hidden rounded-lg border-2 ${bgMode === "off" ? "border-orange-500" : "border-slate-200"}`}
-                    onClick={async () => {
-                      setBgMenu(false);
-                      await applyBackground("off");
-                    }}
-                  >
-                    <span className="flex h-14 items-center justify-center bg-slate-100 text-xs text-slate-500">
-                      None
-                    </span>
-                  </button>
-                  <button
-                    className={`overflow-hidden rounded-lg border-2 ${bgMode === "blur" ? "border-orange-500" : "border-slate-200"}`}
-                    onClick={async () => {
-                      setBgMenu(false);
-                      await applyBackground("blur");
-                    }}
-                  >
-                    <span className="flex h-14 items-center justify-center bg-slate-200 text-xs text-slate-500 backdrop-blur">
-                      Blur
-                    </span>
-                  </button>
-                  {[
-                    { url: "/backgrounds/dawn-river.svg", label: "Dawn" },
-                    { url: "/backgrounds/temple-glow.svg", label: "Temple" },
-                    { url: "/backgrounds/lotus-mist.svg", label: "Lotus" },
-                  ].map((bg) => (
+            {moreMenuOpen && (
+              <div className="fixed bottom-20 right-1/4 z-50 w-64 rounded-xl border border-zinc-700 bg-zinc-900 p-2.5 shadow-2xl text-xs text-zinc-200">
+                {isStaff && (
+                  <>
+                    <p className="px-2 py-1 text-[10px] font-bold uppercase text-zinc-400">Host Controls</p>
+                    <label className="flex cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 hover:bg-zinc-800">
+                      <span>Allow students to unmute</span>
+                      <input
+                        type="checkbox"
+                        className="h-3.5 w-3.5 accent-orange-500"
+                        checked={flags.allowUnmute === true}
+                        onChange={(e) => setFlag("allowUnmute", e.target.checked)}
+                      />
+                    </label>
+                    <label className="flex cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 hover:bg-zinc-800">
+                      <span>Allow screen sharing</span>
+                      <input
+                        type="checkbox"
+                        className="h-3.5 w-3.5 accent-orange-500"
+                        checked={flags.allowShare === true}
+                        onChange={(e) => setFlag("allowShare", e.target.checked)}
+                      />
+                    </label>
+                    <div className="my-1 border-t border-zinc-800" />
                     <button
-                      key={bg.url}
-                      className={`overflow-hidden rounded-lg border-2 ${bgMode === "image" && bgUrl === bg.url ? "border-orange-500" : "border-slate-200"}`}
-                      title={bg.label}
+                      className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-zinc-800"
+                      disabled={!!recBusy}
                       onClick={async () => {
-                        setBgMenu(false);
-                        await applyBackground("image", bg.url);
+                        setMoreMenuOpen(false);
+                        const action = recordingActive ? "stop" : "start";
+                        setRecBusy(action === "start" ? "starting" : "stopping");
+                        setRecordingActive(action === "start");
+                        const res = await api("/api/egress", { body: { action, room } });
+                        setRecBusy(null);
+                        if (!res.ok) {
+                          setRecordingActive(false);
+                          setBanner(res.data?.detail || res.data?.error || "Recording failed");
+                        }
                       }}
                     >
-                      <img src={bg.url} alt={bg.label} className="h-14 w-full object-cover" />
+                      {recordingActive ? <IconStop className="h-3.5 w-3.5 text-red-500" /> : <IconRecord className="h-3.5 w-3.5 text-red-500" />}
+                      <span>{recordingActive ? "Stop Recording" : "Record Audio (MP3)"}</span>
                     </button>
-                  ))}
-                </div>
+                    <div className="my-1 border-t border-zinc-800" />
+                    <StreamControls identity={auth.identity} hostEmail={hostEmail} streaming={streamingActive} />
+                    <div className="my-1 border-t border-zinc-800" />
+                  </>
+                )}
+                <button
+                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-zinc-800"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    setBgMenu(true);
+                  }}
+                >
+                  <IconCamera className="h-3.5 w-3.5 text-zinc-300" />
+                  <span>Virtual Backgrounds</span>
+                </button>
               </div>
             )}
           </div>
-        )}
-        {/* Zoom Leave/End split — one red button, host gets the choice */}
-        <div className="relative ml-auto flex">
+        </div>
+
+        {/* Right: Leave / End button matching Zoom */}
+        <div className="ctl-group-right relative">
           {leaveMenu ? (
-            <div className="fixed bottom-20 right-4 z-50 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl">
+            <div className="fixed bottom-20 right-4 z-50 w-56 rounded-xl border border-zinc-700 bg-zinc-900 p-1.5 shadow-2xl">
               <button
-                className="w-full rounded-lg px-3 py-2.5 text-left text-sm font-medium text-red-600 hover:bg-red-50"
+                className="w-full rounded-lg px-3 py-2 text-left text-xs font-semibold text-red-400 hover:bg-red-950/60 transition"
                 onClick={async () => {
                   setLeaveMenu(false);
                   try { sessionStorage.setItem("pc_left_intentional", "1"); } catch {}
-                  // end_class archives everything server-side (chat, camera
-                  // stats, sessions) — the client no longer writes a shallow
-                  // ClassArchive doc first (that race broke reports).
                   await api("/api/controls", { body: { action: "end_class", room } });
                   if (auth.role === "host") {
                     window.location.replace("/admin");
@@ -1258,22 +1507,28 @@ function RoomContent({
                   }
                 }}
               >
-                End class for everyone
+                End Meeting for All
               </button>
               <button
-                className="w-full rounded-lg px-3 py-2.5 text-left text-sm text-slate-700 hover:bg-slate-100"
+                className="w-full rounded-lg px-3 py-2 text-left text-xs font-medium text-zinc-300 hover:bg-zinc-800 transition"
                 onClick={() => {
                   setLeaveMenu(false);
                   try { sessionStorage.setItem("pc_left_intentional", "1"); } catch {}
                   window.location.href = "/?left=1";
                 }}
               >
-                Leave class
+                Leave Meeting
+              </button>
+              <button
+                className="w-full rounded-lg px-3 py-1.5 text-center text-[11px] text-zinc-500 hover:text-zinc-300"
+                onClick={() => setLeaveMenu(false)}
+              >
+                Cancel
               </button>
             </div>
           ) : null}
           <button
-            className="ctl-leave flex items-center gap-2"
+            className="ctl-leave-btn"
             onClick={() => {
               if (isStaff) setLeaveMenu((v) => !v);
               else {
@@ -1282,10 +1537,62 @@ function RoomContent({
               }
             }}
           >
-            <IconLeave className="h-4 w-4" />
             {isStaff ? "End" : "Leave"}
           </button>
         </div>
+
+        {/* Virtual Backgrounds Modal Popover */}
+        {bgMenu && (
+          <div className="fixed bottom-20 left-12 sm:left-24 z-50 w-72 rounded-xl border border-zinc-700 bg-zinc-900 p-3 shadow-2xl text-white">
+            <div className="flex items-center justify-between mb-2">
+              <p className="text-xs font-semibold uppercase tracking-wide text-zinc-400">
+                Virtual Background
+              </p>
+              <button onClick={() => setBgMenu(false)} className="text-zinc-400 hover:text-white">✕</button>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                className={`overflow-hidden rounded-lg border-2 transition ${bgMode === "off" ? "border-orange-500 ring-2 ring-orange-500/30" : "border-zinc-700 hover:border-zinc-500"}`}
+                onClick={async () => {
+                  setBgMenu(false);
+                  await applyBackground("off");
+                }}
+              >
+                <span className="flex h-12 items-center justify-center bg-zinc-800 text-xs text-zinc-300 font-medium">
+                  None
+                </span>
+              </button>
+              <button
+                className={`overflow-hidden rounded-lg border-2 transition ${bgMode === "blur" ? "border-orange-500 ring-2 ring-orange-500/30" : "border-zinc-700 hover:border-zinc-500"}`}
+                onClick={async () => {
+                  setBgMenu(false);
+                  await applyBackground("blur");
+                }}
+              >
+                <span className="flex h-12 items-center justify-center bg-zinc-800 text-xs text-zinc-300 font-medium backdrop-blur">
+                  Blur
+                </span>
+              </button>
+              {[
+                { url: "/backgrounds/dawn-river.svg", label: "Dawn" },
+                { url: "/backgrounds/temple-glow.svg", label: "Temple" },
+                { url: "/backgrounds/lotus-mist.svg", label: "Lotus" },
+              ].map((bg) => (
+                <button
+                  key={bg.url}
+                  className={`overflow-hidden rounded-lg border-2 transition ${bgMode === "image" && bgUrl === bg.url ? "border-orange-500 ring-2 ring-orange-500/30" : "border-zinc-700 hover:border-zinc-500"}`}
+                  title={bg.label}
+                  onClick={async () => {
+                    setBgMenu(false);
+                    await applyBackground("image", bg.url);
+                  }}
+                >
+                  <img src={bg.url} alt={bg.label} className="h-12 w-full object-cover" />
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </footer>
 
       {/* Compliance modal: host asked for mic/camera */}

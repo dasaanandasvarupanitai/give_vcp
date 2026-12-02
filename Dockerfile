@@ -2,6 +2,13 @@
 FROM node:20-alpine AS builder
 WORKDIR /app
 
+# The build host's network (WSL VM) drops requests intermittently — npm's
+# defaults (2 quick retries) give up mid-install. Longer retries ride it out.
+ENV NPM_CONFIG_FETCH_RETRIES=6 \
+    NPM_CONFIG_FETCH_RETRY_MINTIMEOUT=15000 \
+    NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT=120000 \
+    NPM_CONFIG_FETCH_TIMEOUT=300000
+
 COPY package.json package-lock.json* ./
 RUN npm ci
 

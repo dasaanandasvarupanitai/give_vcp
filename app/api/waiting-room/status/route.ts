@@ -16,7 +16,30 @@ import { COL, type RoomDoc, type WaitingRoomDoc } from "@/lib/types";
  * waiter may be polling any of them. Identity resolution makes that mismatch
  * impossible to see: newest ADMITTED ticket for the identity+room wins, then
  * newest waiting, then denied. One Admit = entry, whichever card was clicked.
+ *
+ * FAIL-SAFE RULE: "ended" is a TERMINAL answer on the client (the poll stops
+ * forever), so it is returned ONLY on positive evidence — the Rooms doc was
+ * read and isLive === false. A failed/unreadable Rooms doc (transient
+ * Firestore hiccup) must answer "waiting": the next poll self-heals. Treating
+ * a failed read as "not live" once showed a live class's kicked student
+ * "The class has ended" for the rest of the class.
  */
+
+/** Positively-known liveness. false = room verified dead (doc missing or
+ * isLive === false — same semantics as the knock route). null = could not
+ * read (network) — the caller must NOT conclude "ended" from this. */
+async function roomLive(
+  db: ReturnType<typeof adminDb>,
+  room: string
+): Promise<boolean | null> {
+  try {
+    const rd = await db.collection(COL.rooms).doc(room).get();
+    if (!rd.exists) return false;
+    return ((rd.data() as { isLive?: boolean }).isLive ?? true) !== false;
+  } catch {
+    return null;
+  }
+}
 
 export async function GET(req: Request) {
   const url = new URL(req.url);
@@ -71,32 +94,17 @@ export async function GET(req: Request) {
 
       const admitted = docs.filter((x) => x.d.status === "admitted").sort(byNewest)[0];
       if (admitted) return serveAdmission(req, db, admitted.d, admitted.id, identity, email);
-      const denied = docs.filter((x) => x.d.status === "denied").sort(byNewest)[0];
-      if (denied) {
-        // Class over? Then the deny story is over too — show the farewell.
-        const rd = await db.collection(COL.rooms).doc(room).get().catch(() => null);
-        const live = rd?.exists ? (rd.data() as { isLive?: boolean }).isLive !== false : false;
-        if (!live) {
-          return NextResponse.json({
-            status: "ended",
-            batchId: denied.d.batchId || "",
-            type: denied.d.type || "guest",
-          });
-        }
-        return NextResponse.json({
-          status: "denied",
-          batchId: denied.d.batchId || "",
-          type: denied.d.type || "guest",
-          reason: denied.d.reason || "",
-        });
-      }
+      // Waiting BEFORE denied (the documented priority): a fresh kick/reknock
+      // ticket must never be shadowed by an older deny — otherwise a student
+      // kicked minutes after a deny sees "Ask again" instead of the camera
+      // readmission screen.
       const waiting = docs.filter((x) => x.d.status === "waiting").sort(byNewest)[0];
       if (waiting) {
-        // Dead class: stop the poll, show the farewell — a ticket nobody can
-        // ever admit is a trap (same rule the knock route enforces).
-        const rd = await db.collection(COL.rooms).doc(room).get().catch(() => null);
-        const live = rd?.exists ? (rd.data() as { isLive?: boolean }).isLive !== false : false;
-        if (!live) {
+        // Dead class (verified): stop the poll, show the farewell — a ticket
+        // nobody can ever admit is a trap. Unverifiable read => keep waiting.
+        const live = await roomLive(db, room);
+        if (live === false) {
+          console.log(`[wr] ended (room dead) ${identity} room=${room}`);
           return NextResponse.json({
             status: "ended",
             batchId: waiting.d.batchId || "",
@@ -110,7 +118,27 @@ export async function GET(req: Request) {
           reason: waiting.d.reason || "",
         });
       }
+      const denied = docs.filter((x) => x.d.status === "denied").sort(byNewest)[0];
+      if (denied) {
+        // Class over (verified)? Then the deny story is over too — farewell.
+        const live = await roomLive(db, room);
+        if (live === false) {
+          console.log(`[wr] ended (room dead, denied) ${identity} room=${room}`);
+          return NextResponse.json({
+            status: "ended",
+            batchId: denied.d.batchId || "",
+            type: denied.d.type || "guest",
+          });
+        }
+        return NextResponse.json({
+          status: "denied",
+          batchId: denied.d.batchId || "",
+          type: denied.d.type || "guest",
+          reason: denied.d.reason || "",
+        });
+      }
       // Only ended/other tickets exist — the waiting story is over.
+      console.log(`[wr] ended (no open tickets) ${identity} room=${room}`);
       return NextResponse.json({
         status: "ended",
         batchId: docs[0].d.batchId || "",
@@ -165,12 +193,24 @@ async function serveAdmission(
   let token = data.token || "";
 
   if (!token) {
-    const live = roomData ? roomData.isLive !== false : false;
-    if (!live) {
+    const live = await roomLive(db, data.room);
+    if (live === false) {
+      console.log(`[wr] ended (admit, room dead) ${identity} room=${data.room}`);
       return NextResponse.json({
         status: "ended",
         batchId: data.batchId || "",
         type: data.type || "guest",
+      });
+    }
+    if (live === null) {
+      // Liveness unverifiable right now — answer waiting (fail-safe rule);
+      // the next poll re-mints once the read succeeds. Never "ended".
+      console.log(`[wr] re-mint deferred, room unreadable: ${identity}`);
+      return NextResponse.json({
+        status: "waiting",
+        batchId: data.batchId || "",
+        type: data.type || "guest",
+        reason: data.reason || "",
       });
     }
     const kickField = email ? "email" : "guestId";
@@ -182,17 +222,31 @@ async function serveAdmission(
       .limit(10)
       .get()
       .catch(() => null);
-    const blocked = openKick?.docs.some(
+    const openKickDoc = openKick?.docs.find(
       (d) =>
         d.id !== ticketId &&
         ["waiting", "denied"].includes((d.data() as WaitingRoomDoc).status || "")
     );
-    if (blocked) {
-      console.log(`[wr] re-mint refused, open kick: ${identity}`);
+    if (openKickDoc) {
+      // An OPEN kick ticket outranks the old admission: no free re-entry
+      // token. Route to the screen the kick actually calls for — the camera
+      // readmission armer for camera_off, ask-again for host removal —
+      // not "class ended" (the class may be in full swing).
+      const kd = openKickDoc.data() as WaitingRoomDoc;
+      console.log(`[wr] re-mint refused, open kick: ${identity} reason=${kd.reason}`);
+      if (kd.reason === "camera_off") {
+        return NextResponse.json({
+          status: "waiting",
+          batchId: kd.batchId || "",
+          type: "student",
+          reason: "camera_off",
+        });
+      }
       return NextResponse.json({
-        status: "ended",
-        batchId: data.batchId || "",
-        type: data.type || "guest",
+        status: "denied",
+        batchId: kd.batchId || "",
+        type: kd.type || "guest",
+        reason: kd.reason || "host_removed",
       });
     }
     token = await createToken({

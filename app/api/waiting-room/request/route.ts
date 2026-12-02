@@ -2,16 +2,18 @@ import { NextResponse } from "next/server";
 import { randomUUID } from "crypto";
 import { adminDb, isHost } from "@/lib/firebase-admin";
 import { requireUser } from "@/lib/api-auth";
-import { findUserByEmail } from "@/lib/portal";
+import { findUserByEmail, currentRoomForBatch } from "@/lib/portal";
 import { isEnrolledCached } from "@/lib/roster-cache";
 import { rateLimit } from "@/lib/rate-limit";
 import { notifyWaitingRoomChange } from "@/lib/waiting-room-events";
 import { COL, type WaitingRoomDoc } from "@/lib/types";
 
 /**
- * POST /api/waiting-room/request { room, batchId?, name? }
+ * POST /api/waiting-room/request { room?, batchId?, name? }
  * Guests (no Google session / not in batch) and readmission-pending students
  * land here. Creates a WaitingRoom doc and returns a reqId for polling.
+ * A batch link carries no room — the batch's live room is resolved here, so
+ * a session-less guest can knock straight from a ?batch= share link.
  */
 export async function POST(req: Request) {
   const user = await requireUser(req); // optional — guests have no session
@@ -21,8 +23,19 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "bad_request" }, { status: 400 });
   }
-  const room = (body.room || "").trim();
-  if (!room) return NextResponse.json({ error: "room_required" }, { status: 400 });
+  const bodyBatch = (body.batchId || "").trim();
+  let room = (body.room || "").trim();
+  if (!room && bodyBatch) {
+    room = await currentRoomForBatch(bodyBatch);
+  }
+  if (!room) {
+    return NextResponse.json(
+      bodyBatch
+        ? { error: "no_live_class", detail: "No class is live for this batch right now." }
+        : { error: "room_required" },
+      { status: bodyBatch ? 403 : 400 }
+    );
+  }
 
   // Flood guard: 5 knocks / min per identity (email, or IP for anonymous
   // guests). Fail-open by design.
@@ -68,7 +81,7 @@ export async function POST(req: Request) {
       .get();
     if (!existing.empty) {
       const d = existing.docs[0].data() as WaitingRoomDoc;
-      return NextResponse.json({ reqId: existing.docs[0].id, type: d.type || (d.reason === "camera_off" ? "student" : "guest") });
+      return NextResponse.json({ reqId: existing.docs[0].id, type: d.type || (d.reason === "camera_off" ? "student" : "guest"), room });
     }
     // Already admitted earlier in this class (page re-opened): resume that
     // ticket — the status route re-mints the entry token, so one Admit means
@@ -90,6 +103,7 @@ export async function POST(req: Request) {
       return NextResponse.json({
         reqId: newest.id,
         type: d.type || (d.reason === "camera_off" ? "student" : "guest"),
+        room,
         resumed: true,
       });
     }
@@ -162,7 +176,7 @@ export async function POST(req: Request) {
         ((b.data() as WaitingRoomDoc).requestedAt || 0) > ((a.data() as WaitingRoomDoc).requestedAt || 0) ? b : a
       );
       console.log(`[wr] guest resume admitted ${guestId} ticket=${newest.id}`);
-      const res = NextResponse.json({ reqId: newest.id, type: "guest", guestId, resumed: true });
+      const res = NextResponse.json({ reqId: newest.id, type: "guest", guestId, room, resumed: true });
       res.cookies.set("wr_guest", guestId, { httpOnly: true, sameSite: "lax", path: "/", maxAge: 24 * 60 * 60 });
       return res;
     }
@@ -175,7 +189,7 @@ export async function POST(req: Request) {
       .get()
       .catch(() => null);
     if (dup && !dup.empty) {
-      const res = NextResponse.json({ reqId: dup.docs[0].id, type: "guest", guestId });
+      const res = NextResponse.json({ reqId: dup.docs[0].id, type: "guest", guestId, room });
       res.cookies.set("wr_guest", guestId, { httpOnly: true, sameSite: "lax", path: "/", maxAge: 24 * 60 * 60 });
       return res;
     }
@@ -183,7 +197,7 @@ export async function POST(req: Request) {
   const ref = await db.collection(COL.waitingRoom).add(doc);
   console.log(`[wr] KNOCK create reqId=${ref.id} identity=${email || guestId} room=${room} reason=${doc.reason} name="${name}"`);
   notifyWaitingRoomChange(room); // instant push to the host's SSE stream
-  const res = NextResponse.json({ reqId: ref.id, type: doc.type, guestId });
+  const res = NextResponse.json({ reqId: ref.id, type: doc.type, guestId, room });
   if (guestId) {
     res.cookies.set("wr_guest", guestId, { httpOnly: true, sameSite: "lax", path: "/", maxAge: 24 * 60 * 60 });
   }
