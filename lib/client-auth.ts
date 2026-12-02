@@ -1,6 +1,6 @@
 "use client";
 
-import { getAuth, GoogleAuthProvider, signInWithPopup } from "firebase/auth";
+import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from "firebase/auth";
 import { useAuthState } from "react-firebase-hooks/auth";
 import { getFirebaseApp } from "./firebase";
 
@@ -18,6 +18,16 @@ export async function signInWithGoogle() {
   const auth = getAuth(getFirebaseApp());
   const provider = new GoogleAuthProvider();
   return signInWithPopup(auth, provider);
+}
+
+export async function signOutUser() {
+  try {
+    sessionStorage.removeItem("admin_cache_v1");
+  } catch {
+    /* ignore */
+  }
+  const auth = getAuth(getFirebaseApp());
+  return signOut(auth);
 }
 
 /** Current Firebase ID token (for EventSource, which cannot send headers). */

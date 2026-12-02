@@ -1,11 +1,28 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import Link from "next/link";
 import ClientOnly from "@/components/ClientOnly";
+import DashboardShell from "@/components/DashboardShell";
 import { useRouter } from "next/navigation";
-import { api, idToken, signInWithGoogle, useFirebaseUser } from "@/lib/client-auth";
-import { IconMic, IconSearch } from "@/components/Icons";
+import {
+  api,
+  idToken,
+  signInWithGoogle,
+  signOutUser,
+  useFirebaseUser,
+} from "@/lib/client-auth";
+import {
+  IconCheck,
+  IconCopy,
+  IconDownload,
+  IconFolder,
+  IconLogOut,
+  IconMic,
+  IconSearch,
+  IconTrash,
+  IconUsers,
+  IconVideo,
+} from "@/components/Icons";
 
 interface Batch {
   batchId: string;
@@ -32,8 +49,12 @@ const initials = (name: string) =>
     .map((w) => w[0]!.toUpperCase())
     .join("") || "?";
 
-// Deterministic pastel per batch — cards feel distinct without a lookup.
-const hue = (s: string) => [...s].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
+const formatBytes = (bytes: number) => {
+  if (!bytes) return "0 MB";
+  const mb = bytes / 1024 / 1024;
+  if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
+  return `${mb.toFixed(1)} MB`;
+};
 
 function AdminHomeInner() {
   const { user, loading } = useFirebaseUser();
@@ -42,7 +63,9 @@ function AdminHomeInner() {
   const [batches, setBatches] = useState<Batch[]>([]);
   const [liveRooms, setLiveRooms] = useState<LiveRoom[]>([]);
   const [links, setLinks] = useState<Record<string, string>>({});
+  const [copiedId, setCopiedId] = useState("");
   const [msg, setMsg] = useState("");
+  const [authError, setAuthError] = useState("");
   const [recordings, setRecordings] = useState<Recording[]>([]);
   const [starting, setStarting] = useState("");
   const [query, setQuery] = useState("");
@@ -88,7 +111,9 @@ function AdminHomeInner() {
         );
       } else {
         setBatches([]);
-        setMsg(`Could not load batches (HTTP ${res.status}${res.status === 0 ? " — network" : ""}: ${res.data?.error || "unknown"}).`);
+        setMsg(
+          `Could not load batches (HTTP ${res.status}${res.status === 0 ? " — network" : ""}: ${res.data?.error || "unknown"}).`
+        );
       }
       const rec = await api("/api/recordings", { method: "GET" });
       if (rec.ok) setRecordings(rec.data.recordings || []);
@@ -113,6 +138,19 @@ function AdminHomeInner() {
     return () => document.removeEventListener("visibilitychange", onVis);
   }, [loading, user, loadAll]);
 
+  const enterAsHost = async (room: string, batchId: string) => {
+    const res = await api("/api/token", { body: { room, batchId } });
+    if (res.status === 409) {
+      setMsg(res.data.detail || "Already live on another device.");
+      return;
+    }
+    if (res.ok) {
+      router.push(`/room/${encodeURIComponent(room)}?batch=${encodeURIComponent(batchId)}&authtoken=1`);
+    } else {
+      setMsg(`Could not enter room (HTTP ${res.status}: ${res.data?.error || "unknown"}).`);
+    }
+  };
+
   const startClass = async (batchId: string) => {
     setStarting(batchId);
     const res = await api("/api/room/create", { body: { batchId } });
@@ -127,16 +165,41 @@ function AdminHomeInner() {
     }
   };
 
-  const enterAsHost = async (room: string, batchId: string) => {
-    const res = await api("/api/token", { body: { room, batchId } });
-    if (res.status === 409) {
-      setMsg(res.data.detail || "Already live on another device.");
-      return;
-    }
-    if (res.ok) {
-      router.push(`/room/${encodeURIComponent(room)}?batch=${encodeURIComponent(batchId)}&authtoken=1`);
+  const copyInviteLink = async (batchId: string, roomName?: string) => {
+    const origin = window.location.origin;
+    const url = roomName
+      ? `${origin}/join?room=${encodeURIComponent(roomName)}&batch=${encodeURIComponent(batchId)}`
+      : `${origin}/join?batch=${encodeURIComponent(batchId)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedId(batchId);
+      setTimeout(() => setCopiedId((cur) => (cur === batchId ? "" : cur)), 2000);
+    } catch {
+      window.prompt("Copy invite link:", url);
     }
   };
+
+  const handleGoogleLogin = async () => {
+    setAuthError("");
+    try {
+      await signInWithGoogle();
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || "";
+      setAuthError(
+        code === "auth/popup-blocked"
+          ? "Popup was blocked by your browser. Please allow popups and try again."
+          : code === "auth/unauthorized-domain"
+            ? "This domain is not authorized in Firebase Auth. Open the app via http://localhost:3000/admin."
+            : "Google sign-in failed. Please try again."
+      );
+    }
+  };
+
+  const batchNameById = useMemo(() => {
+    const m = new Map<string, string>();
+    batches.forEach((b) => m.set(b.batchId, b.name || b.batchId));
+    return m;
+  }, [batches]);
 
   const liveBatchIds = useMemo(() => new Set(liveRooms.map((r) => r.batchId)), [liveRooms]);
   const filteredBatches = useMemo(() => {
@@ -149,244 +212,381 @@ function AdminHomeInner() {
     );
   }, [batches, query]);
 
-  if (loading) return <p className="p-6 text-center text-slate-400">Loading…</p>;
-  if (!user)
+  const totalBytes = useMemo(
+    () => recordings.reduce((acc, r) => acc + r.size, 0),
+    [recordings]
+  );
+
+  if (loading) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-slate-50">
-        <div className="card w-full max-w-sm space-y-4 p-8 text-center">
-          <img src="/logo.png" alt="Gauravani Institute" className="mx-auto h-12 w-12 rounded-full" />
-          <p className="text-sm text-slate-500">Sign in with your teacher account to open the console.</p>
-          <button className="btn-primary w-full py-2.5" onClick={() => signInWithGoogle()}>
+      <div className="flex min-h-screen items-center justify-center bg-[#FAF7F2] text-sm text-[#7A6E5D]">
+        Loading workspace…
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#FAF7F2] px-4">
+        <div className="w-full max-w-sm rounded-2xl border border-[#EAE2D3] bg-[#FFFDF9] p-8 text-center shadow-sm">
+          <img
+            src="/logo.png"
+            alt="Gauravani Institute"
+            className="mx-auto h-14 w-14 rounded-2xl border border-[#EAE2D3] object-cover shadow-sm"
+          />
+          <h1 className="mt-4 text-lg font-semibold text-[#2C241B]">Gauravani Institute</h1>
+          <p className="mt-1 text-sm text-[#7A6E5D]">
+            Sign in with your teacher account to open the dashboard.
+          </p>
+          <button
+            type="button"
+            className="btn-primary mt-6 w-full py-2.5"
+            onClick={handleGoogleLogin}
+          >
             Continue with Google
+          </button>
+          {authError && (
+            <p className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+              {authError}
+            </p>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (isHost === false) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#FAF7F2] px-4">
+        <div className="w-full max-w-sm rounded-2xl border border-[#EAE2D3] bg-[#FFFDF9] p-8 text-center shadow-sm">
+          <h1 className="text-lg font-semibold text-[#2C241B]">Not a host account</h1>
+          <p className="mt-1.5 text-sm text-[#7A6E5D]">
+            This console is restricted to portal teachers. You are signed in as{" "}
+            <span className="font-medium text-[#2C241B]">{user.email}</span>.
+          </p>
+          <button
+            type="button"
+            onClick={() => signOutUser()}
+            className="btn-secondary mt-5 w-full"
+          >
+            <IconLogOut className="h-4 w-4" />
+            Log out and switch account
           </button>
         </div>
       </div>
     );
-  if (isHost === false)
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50">
-        <div className="card max-w-sm p-8 text-center">
-          <p className="text-lg font-semibold text-slate-800">Not a host account</p>
-          <p className="mt-1 text-sm text-slate-500">
-            This console is for portal teachers only. If you should have access, ask the admin to mark
-            your portal account as teacher.
-          </p>
-        </div>
-      </div>
-    );
+  }
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-slate-50 to-slate-100">
-      {/* Top bar */}
-      <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/90 shadow-sm backdrop-blur">
-        <div className="mx-auto flex max-w-6xl items-center gap-3 px-6 py-3">
-          <img src="/logo.png" alt="Gauravani Institute" className="h-9 w-9 rounded-full shadow" />
-          <div className="min-w-0">
-            <p className="truncate text-sm font-semibold text-slate-900">Gauravani Institute</p>
-            <p className="hidden text-xs text-slate-400 sm:block">Teacher console</p>
-          </div>
-          <div className="ml-auto flex items-center gap-3">
-            <span className="hidden max-w-48 truncate text-xs text-slate-500 md:block">{user.email}</span>
-            <Link href="/reports" className="btn-secondary px-3 py-1.5 text-xs">
-              Reports
-            </Link>
-          </div>
+    <DashboardShell
+      title="Teacher Dashboard"
+      subtitle="Start live classes, manage active batches, and access audio recordings"
+      userEmail={user.email || ""}
+      userName={user.displayName}
+      liveCount={liveRooms.length}
+    >
+      {msg && (
+        <div className="rounded-xl border border-[#DFC9A6] bg-[#F7EFE0] px-4 py-3 text-sm font-medium text-[#5C4830]">
+          {msg}
         </div>
-      </header>
+      )}
 
-      <main className="mx-auto max-w-6xl space-y-8 px-6 py-8">
-        {msg && (
-          <div className="rounded-xl border border-orange-200 bg-orange-50 px-4 py-3 text-sm font-medium text-orange-700">
-            {msg}
-          </div>
-        )}
-
-        {/* Stat tiles */}
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-          {[
-            { label: "Active batches", value: batches.length, accent: "text-slate-900" },
-            { label: "Live right now", value: liveRooms.length, accent: liveRooms.length ? "text-emerald-600" : "text-slate-900" },
-            { label: "Recordings", value: recordings.length, accent: "text-slate-900" },
-            {
-              label: "Storage used",
-              value: `${(recordings.reduce((a, r) => a + r.size, 0) / 1024 / 1024 / 1024).toFixed(1)} GB`,
-              accent: "text-slate-900",
-            },
-          ].map((s) => (
-            <div key={s.label} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-              <p className="text-xs font-medium uppercase tracking-wide text-slate-400">{s.label}</p>
-              <p className={`mt-1 text-2xl font-bold ${s.accent}`}>{s.value}</p>
+      {/* KPI summary */}
+      <section className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        {[
+          {
+            label: "Active Batches",
+            value: batches.length,
+            sub: "Synced from portal",
+            icon: IconUsers,
+          },
+          {
+            label: "Live Classes",
+            value: liveRooms.length,
+            sub: liveRooms.length ? "In progress now" : "No classes running",
+            icon: IconVideo,
+            live: liveRooms.length > 0,
+          },
+          {
+            label: "Recordings",
+            value: recordings.length,
+            sub: "Audio archives",
+            icon: IconMic,
+          },
+          {
+            label: "Storage Used",
+            value: formatBytes(totalBytes),
+            sub: "Local NVMe volume",
+            icon: IconFolder,
+          },
+        ].map((stat) => {
+          const Icon = stat.icon;
+          return (
+            <div
+              key={stat.label}
+              className="rounded-2xl border border-[#EAE2D3] bg-[#FFFDF9] p-4 shadow-sm"
+            >
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-semibold uppercase tracking-wide text-[#8A7D6B]">
+                  {stat.label}
+                </p>
+                <span
+                  className={`flex h-8 w-8 items-center justify-center rounded-xl ${
+                    stat.live
+                      ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
+                      : "bg-[#F3ECE0] text-[#5C4830]"
+                  }`}
+                >
+                  <Icon className="h-4 w-4" />
+                </span>
+              </div>
+              <p
+                className={`mt-2 text-2xl font-bold tracking-tight ${
+                  stat.live ? "text-emerald-700" : "text-[#2C241B]"
+                }`}
+              >
+                {stat.value}
+              </p>
+              <p className="mt-0.5 text-xs text-[#8A7D6B]">{stat.sub}</p>
             </div>
-          ))}
-        </div>
+          );
+        })}
+      </section>
 
-        {/* Live rooms */}
-        {liveRooms.length > 0 && (
-          <section>
-            <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-slate-500">
-              <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" /> Live rooms
+      {/* Live rooms */}
+      {liveRooms.length > 0 && (
+        <section className="space-y-3">
+          <div className="flex items-center gap-2">
+            <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />
+            <h2 className="text-sm font-semibold uppercase tracking-wide text-[#6E6252]">
+              Live Right Now
             </h2>
-            <div className="grid gap-3 sm:grid-cols-2">
-              {liveRooms.map((r) => (
+          </div>
+          <div className="grid gap-3 md:grid-cols-2">
+            {liveRooms.map((r) => {
+              const bName = r.batchId ? batchNameById.get(r.batchId) || r.batchId : "Instant room";
+              return (
                 <div
                   key={r.roomName}
-                  className="flex items-center gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/60 px-4 py-3 shadow-sm"
+                  className="flex items-center gap-3 rounded-2xl border border-emerald-200 bg-[#F7FBF8] px-4 py-3.5 shadow-sm"
                 >
-                  <span className="relative flex h-2.5 w-2.5">
+                  <span className="relative flex h-2.5 w-2.5 shrink-0">
                     <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
                     <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-emerald-500" />
                   </span>
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-semibold text-slate-900">{r.roomName}</p>
-                    <p className="text-xs text-slate-500">{r.batchId || "no batch"}</p>
+                    <p className="truncate text-sm font-semibold text-[#2C241B]">{bName}</p>
+                    <p className="truncate font-mono text-[11px] text-[#7A6E5D]">{r.roomName}</p>
                   </div>
-                  <button className="btn-primary px-3 py-1.5 text-xs" onClick={() => enterAsHost(r.roomName, r.batchId || "")}>
-                    Enter
-                  </button>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
-
-        {/* Batches */}
-        <section>
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-lg font-bold text-slate-900">Your batches</h2>
-              <p className="text-sm text-slate-500">Straight from the portal — active batches and enrollments.</p>
-            </div>
-            <div className="relative">
-              <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-              <input
-                className="input w-56 py-1.5 pl-8 text-xs"
-                placeholder="Search batches…"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-            </div>
-          </div>
-
-          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {filteredBatches.map((b) => {
-              const isLive = liveBatchIds.has(b.batchId) || !!b.currentRoom;
-              return (
-                <div
-                  key={b.batchId}
-                  className="group flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm transition hover:shadow-md"
-                >
-                  <div className="flex items-center gap-3 border-b border-slate-100 px-4 py-3.5">
-                    <span
-                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-sm font-bold text-white"
-                      style={{ backgroundColor: `hsl(${hue(b.batchId)} 70% 45%)` }}
-                    >
-                      {initials(b.name || b.batchId)}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate font-semibold text-slate-900">{b.name || b.batchId}</p>
-                      <p className="flex items-center gap-1.5 text-xs text-slate-400">
-                        {b.classCode && <span className="badge badge-brand">{b.classCode}</span>}
-                        {b.studentCount != null ? `${b.studentCount} students` : "—"}
-                      </p>
-                    </div>
-                    {isLive && (
-                      <span className="flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold uppercase text-emerald-700">
-                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" /> Live
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex flex-1 flex-wrap items-center gap-1.5 px-4 py-3">
+                  <div className="flex shrink-0 items-center gap-2">
                     <button
-                      className="btn-primary px-3 py-1.5 text-xs"
-                      disabled={starting === b.batchId}
-                      onClick={() =>
-                        b.currentRoom ? enterAsHost(b.currentRoom, b.batchId) : startClass(b.batchId)
-                      }
+                      type="button"
+                      className="btn-secondary px-2.5 py-1.5 text-xs"
+                      onClick={() => copyInviteLink(r.batchId || "", r.roomName)}
+                      title="Copy invite link"
                     >
-                      {starting === b.batchId
-                        ? "Starting…"
-                        : b.currentRoom
-                          ? "Join class"
-                          : "Start class"}
+                      {copiedId === (r.batchId || "") ? (
+                        <IconCheck className="h-3.5 w-3.5 text-emerald-600" />
+                      ) : (
+                        <IconCopy className="h-3.5 w-3.5" />
+                      )}
+                      <span className="hidden sm:inline">
+                        {copiedId === (r.batchId || "") ? "Copied" : "Copy link"}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-primary px-3.5 py-1.5 text-xs"
+                      onClick={() => enterAsHost(r.roomName, r.batchId || "")}
+                    >
+                      Enter
                     </button>
                   </div>
                 </div>
               );
             })}
-            {filteredBatches.length === 0 && (
-              <div className="col-span-full rounded-2xl border border-dashed border-slate-300 bg-white/60 px-4 py-12 text-center text-sm text-slate-400">
-                {batches.length === 0
-                  ? "No active batches found in the portal. Mark a batch active there and reload."
-                  : "No batch matches that search."}
-              </div>
-            )}
           </div>
         </section>
+      )}
 
-        {/* Recordings */}
-        <section>
-          <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-slate-500">Class recordings (audio)</h2>
-          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-            {recordings.length === 0 && (
-              <p className="px-4 py-10 text-center text-sm text-slate-400">
-                No recordings yet. Start a class and click Host tools → Record.
-              </p>
-            )}
-            {recordings.map((r) => (
+      {/* Batches */}
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-[#2C241B]">Active Batches</h2>
+            <p className="text-xs text-[#7A6E5D]">
+              Start a new classroom session or copy the permanent student join link.
+            </p>
+          </div>
+          <div className="relative w-full sm:w-64">
+            <IconSearch className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9C8F7D]" />
+            <input
+              className="input py-2 pl-8 text-xs"
+              placeholder="Search batches or codes…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+        </div>
+
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {filteredBatches.map((b) => {
+            const isLive = liveBatchIds.has(b.batchId) || !!b.currentRoom;
+            const isCopied = copiedId === b.batchId;
+            return (
               <div
-                key={r.name}
-                className="flex items-center gap-3 border-b border-slate-100 px-4 py-3 text-sm last:border-0 hover:bg-slate-50/60"
+                key={b.batchId}
+                className="flex flex-col justify-between rounded-2xl border border-[#EAE2D3] bg-[#FFFDF9] p-4 shadow-sm transition hover:border-[#D7C9B2] hover:shadow-md"
               >
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-rose-50 text-rose-500">
-                  <IconMic className="h-4 w-4" />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate font-medium text-slate-800">{r.name}</p>
-                  <p className="text-xs text-slate-400">
-                    {(r.size / 1024 / 1024).toFixed(1)} MB · {new Date(r.modified).toLocaleString()}
-                  </p>
+                <div className="flex items-start gap-3">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#EFE6D5] text-xs font-bold text-[#3F3428] ring-1 ring-[#E2D5BE]">
+                    {initials(b.name || b.batchId)}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <p className="truncate text-sm font-semibold text-[#2C241B]">
+                        {b.name || b.batchId}
+                      </p>
+                      {isLive && (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold uppercase text-emerald-700 ring-1 ring-emerald-200">
+                          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                          Live
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#7A6E5D]">
+                      {b.classCode && <span className="badge badge-brand">{b.classCode}</span>}
+                      <span>
+                        {b.studentCount != null ? `${b.studentCount} students` : "Roster synced"}
+                      </span>
+                    </div>
+                  </div>
                 </div>
-                <button
-                  className="btn-secondary shrink-0 px-3 py-1.5 text-xs"
-                  onClick={async () => {
-                    const token = await idToken();
-                    const q = `file=${encodeURIComponent(r.name)}${token ? `&token=${encodeURIComponent(token)}` : ""}`;
-                    window.location.href = `/api/recordings?${q}`;
-                  }}
-                >
-                  Download
-                </button>
-                <button
-                  className="btn-danger shrink-0 px-3 py-1.5 text-xs"
-                  onClick={async () => {
-                    if (!confirm(`Permanently delete ${r.name}? This cannot be undone.`)) return;
-                    const res = await api(`/api/recordings?file=${encodeURIComponent(r.name)}`, { method: "DELETE" });
-                    if (res.ok) {
-                      setRecordings((list) => list.filter((x) => x.name !== r.name));
-                    } else {
-                      setMsg(`Delete failed (HTTP ${res.status}): ${res.data?.error || "unknown"}`);
-                    }
-                  }}
-                >
-                  Delete
-                </button>
-              </div>
-            ))}
-          </div>
-        </section>
 
-        {Object.keys(links).length > 0 && (
-          <div className="rounded-2xl border border-orange-200 bg-orange-50 p-4">
-            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-orange-600">Permanent room links</p>
-            {Object.entries(links).map(([batchId, link]) => (
-              <p key={batchId} className="break-all text-xs text-slate-700">
-                {batchId}: {link}
-              </p>
-            ))}
-          </div>
-        )}
-      </main>
-    </div>
+                <div className="mt-4 flex items-center gap-2 border-t border-[#F1EADE] pt-3">
+                  <button
+                    type="button"
+                    className="btn-primary flex-1 px-3 py-2 text-xs"
+                    disabled={starting === b.batchId}
+                    onClick={() =>
+                      b.currentRoom ? enterAsHost(b.currentRoom, b.batchId) : startClass(b.batchId)
+                    }
+                  >
+                    {starting === b.batchId
+                      ? "Starting…"
+                      : b.currentRoom
+                        ? "Join class"
+                        : "Start class"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary px-3 py-2 text-xs"
+                    onClick={() => copyInviteLink(b.batchId, b.currentRoom)}
+                    title="Copy student join link"
+                  >
+                    {isCopied ? (
+                      <IconCheck className="h-3.5 w-3.5 text-emerald-600" />
+                    ) : (
+                      <IconCopy className="h-3.5 w-3.5" />
+                    )}
+                    <span>{isCopied ? "Copied" : "Invite"}</span>
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+
+          {filteredBatches.length === 0 && (
+            <div className="col-span-full rounded-2xl border border-dashed border-[#DFD3BF] bg-[#FFFDF9] px-4 py-12 text-center text-sm text-[#8A7D6B]">
+              {batches.length === 0
+                ? "No active batches found in the portal. Mark a batch active there and reload."
+                : "No batch matches your search."}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Recordings */}
+      <section className="space-y-3">
+        <div>
+          <h2 className="text-base font-semibold text-[#2C241B]">Class Recordings</h2>
+          <p className="text-xs text-[#7A6E5D]">Audio-only MP3 archives saved from host recordings.</p>
+        </div>
+        <div className="overflow-hidden rounded-2xl border border-[#EAE2D3] bg-[#FFFDF9] shadow-sm">
+          {recordings.length === 0 ? (
+            <p className="px-4 py-10 text-center text-sm text-[#8A7D6B]">
+              No recordings yet. Start a class and enable Record Audio inside the room.
+            </p>
+          ) : (
+            <div className="divide-y divide-[#F1EADE]">
+              {recordings.map((r) => (
+                <div
+                  key={r.name}
+                  className="flex flex-wrap items-center gap-3 px-4 py-3 text-sm transition hover:bg-[#FAF6EE]"
+                >
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#F3ECE0] text-[#5C4830]">
+                    <IconMic className="h-4 w-4" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-medium text-[#2C241B]">{r.name}</p>
+                    <p className="text-xs text-[#8A7D6B]">
+                      {formatBytes(r.size)} · {new Date(r.modified).toLocaleString()}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      className="btn-secondary px-3 py-1.5 text-xs"
+                      onClick={async () => {
+                        const token = await idToken();
+                        const q = `file=${encodeURIComponent(r.name)}${token ? `&token=${encodeURIComponent(token)}` : ""}`;
+                        window.location.href = `/api/recordings?${q}`;
+                      }}
+                    >
+                      <IconDownload className="h-3.5 w-3.5" />
+                      Download
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-danger-soft px-3 py-1.5 text-xs"
+                      onClick={async () => {
+                        if (!confirm(`Permanently delete ${r.name}? This cannot be undone.`)) return;
+                        const res = await api(`/api/recordings?file=${encodeURIComponent(r.name)}`, {
+                          method: "DELETE",
+                        });
+                        if (res.ok) {
+                          setRecordings((list) => list.filter((x) => x.name !== r.name));
+                        } else {
+                          setMsg(
+                            `Delete failed (HTTP ${res.status}): ${res.data?.error || "unknown"}`
+                          );
+                        }
+                      }}
+                    >
+                      <IconTrash className="h-3.5 w-3.5" />
+                      Delete
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {Object.keys(links).length > 0 && (
+        <div className="rounded-2xl border border-[#E2D5BE] bg-[#F6EFE2] p-4">
+          <p className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-[#6E5A40]">
+            Generated Room Links
+          </p>
+          {Object.entries(links).map(([batchId, link]) => (
+            <p key={batchId} className="break-all text-xs text-[#3F3428]">
+              {batchId}: {link}
+            </p>
+          ))}
+        </div>
+      )}
+    </DashboardShell>
   );
 }
 
